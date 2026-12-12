@@ -1,0 +1,14 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <ProjectOutputs>
+    <ProjectOutput>
+      <FullPath>C:\MyProjects\MoSGPPoGPU\build\Release\node_addon_api</FullPath>
+    </ProjectOutput>
+    <ProjectOutput>
+      <FullPath>C:\MyProjects\MoSGPPoGPU\build\Release\gpu_native.node</FullPath>
+    </ProjectOutput>
+  </ProjectOutputs>
+  <ContentFiles />
+  <SatelliteDlls />
+  <NonRecipeFileRefs />
+</Project>

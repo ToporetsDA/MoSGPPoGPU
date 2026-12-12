@@ -1,0 +1,33 @@
+{
+  "name": "mosgppogpu",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "test": "node test/index.js",
+    "install": "node-gyp rebuild",
+    "build": "node-gyp rebuild"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ToporetsDA/MoSGPPoGPU.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "gypfile": true,
+  "bugs": {
+    "url": "https://github.com/ToporetsDA/MoSGPPoGPU/issues"
+  },
+  "homepage": "https://github.com/ToporetsDA/MoSGPPoGPU#readme",
+  "dependencies": {
+    "node-addon-api": "8.9.2"
+  },
+  "devDependencies": {
+    "node-gyp": "13.2.0"
+  }
+}

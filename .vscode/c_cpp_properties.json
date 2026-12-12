@@ -1,0 +1,25 @@
+{
+    "configurations": [
+        {
+            "name": "x64",
+            "includePath": [
+                "${workspaceFolder}/**",
+                "${workspaceFolder}/node_modules/node-addon-api",
+                "C:/Users/User/AppData/Local/node-gyp/Cache/24.24.0/include/node",
+                "C:/MyProjects/SDKs/OpenCL-SDK/OpenCL-SDK-v2026.05.29-Win-x64/include"
+            ],
+            "defines": [
+                "_DEBUG",
+                "UNICODE",
+                "_UNICODE",
+                "NAPI_DISABLE_CPP_EXCEPTIONS"
+            ],
+            "windowsSdkVersion": "10.0.26100.0",
+            "compilerPath": "cl.exe",
+            "cStandard": "c17",
+            "cppStandard": "c++17",
+            "intelliSenseMode": "windows-msvc-x64"
+        }
+    ],
+    "version": 4
+}
