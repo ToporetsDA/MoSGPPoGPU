@@ -88,12 +88,35 @@ const main = async () => {
         depth: null
     });
 
+    // Додавання OpenCL C ядра
+    const kernelPath = path.resolve(
+        __dirname,
+        '../kernels/add_arrays.cl'
+    );
+
+    const kernelSource = fs.readFileSync(kernelPath, 'utf8');
+
     // Виклик OpenCL-обчислення через C++.
-    const actual = await gpuPlugin.addArrays(a, b);
+
+    // const actual = await gpuPlugin.addArrays(a, b);
+        const actual = await new Promise((resolve, reject) => {
+        gpuPlugin.addArraysOpenCL(
+            a,
+            b,
+            kernelSource,
+            (error, result) => {
+                if (error) {
+                    reject(error);
+                } else {
+                    resolve(result);
+                }
+            }
+        );
+    });
 
     // Перевірка результату GPU.
     if (verifyResults(expected, actual)) {
-        console.log('Результат C++ плагіна відповідає еталонному CPU.');
+        console.log('Результат OpenCL GPU відповідає еталонному CPU.');
     } else {
         console.error('Результати CPU та GPU відрізняються.');
         process.exitCode = 1;
