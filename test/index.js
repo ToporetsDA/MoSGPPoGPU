@@ -3,13 +3,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 // Шлях до майбутнього скомпільованого C++ модуля.
-const addonPath = path.resolve(
+const pluginPath = path.resolve(
     __dirname,
     '../build/Release/gpu_native.node'
 );
 
 // Генерація тестових даних.
-function generateTestData(count) {
+const generateTestData = (count) => {
     const a = new Int32Array(count);
     const b = new Int32Array(count);
 
@@ -22,7 +22,7 @@ function generateTestData(count) {
 }
 
 // Еталонне виконання на CPU.
-function addArraysCPU(a, b) {
+const addArraysCPU = (a, b) => {
     const result = new Int32Array(a.length);
 
     for (let i = 0; i < a.length; i++) {
@@ -33,7 +33,7 @@ function addArraysCPU(a, b) {
 }
 
 // Перевірка відповідності результатів.
-function verifyResults(expected, actual) {
+const verifyResults = (expected, actual) => {
     if (expected.length !== actual.length) {
         return false;
     }
@@ -52,7 +52,7 @@ function verifyResults(expected, actual) {
     return true;
 }
 
-async function main() {
+const main = async () => {
     // Кількість елементів тестового набору.
     const count = 4096;
 
@@ -67,7 +67,7 @@ async function main() {
     console.log('CPU-обчислення виконано.');
 
     // Перевіряємо наявність скомпільованого C++ модуля.
-    if (!fs.existsSync(addonPath)) {
+    if (!fs.existsSync(pluginPath)) {
         console.log(
             'C++ модуль ще не зібрано. ' +
             'Виклик GPU поки пропущено.'
@@ -77,14 +77,23 @@ async function main() {
     }
 
     // Завантаження нативного модуля.
-    const gpuPlugin = require(addonPath);
+    const gpuPlugin = require(pluginPath);
+
+    const openclInfo = gpuPlugin.getOpenCLDevices();
+
+    console.log('\nOpenCL status:', openclInfo.status);
+    console.log('Available OpenCL platforms:');
+
+    console.dir(openclInfo.platforms, {
+        depth: null
+    });
 
     // Виклик OpenCL-обчислення через C++.
     const actual = await gpuPlugin.addArrays(a, b);
 
     // Перевірка результату GPU.
     if (verifyResults(expected, actual)) {
-        console.log('Результат GPU відповідає еталонному CPU.');
+        console.log('Результат C++ плагіна відповідає еталонному CPU.');
     } else {
         console.error('Результати CPU та GPU відрізняються.');
         process.exitCode = 1;
