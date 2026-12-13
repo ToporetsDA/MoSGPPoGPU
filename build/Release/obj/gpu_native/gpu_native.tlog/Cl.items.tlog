@@ -1,2 +1,6 @@
+C:\MyProjects\MoSGPPoGPU\src\getInfoGPU.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\getInfoGPU.obj
+C:\MyProjects\MoSGPPoGPU\src\openCL\openCLSession.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\openCL\openCLSession.obj
 C:\MyProjects\MoSGPPoGPU\src\plugin.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\plugin.obj
+C:\MyProjects\MoSGPPoGPU\src\runOpenCLAddArrays.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\runOpenCLAddArrays.obj
+C:\MyProjects\MoSGPPoGPU\src\workers\addArraysOpenCLWorker.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\workers\addArraysOpenCLWorker.obj
 C:\MyProjects\MoSGPPoGPU\node_modules\node-gyp\src\win_delay_load_hook.cc;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\win_delay_load_hook.obj

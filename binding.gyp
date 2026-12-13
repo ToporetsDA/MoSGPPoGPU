@@ -8,7 +8,7 @@
             "target_name": "gpu_native",
 
             "sources": [
-                "src/plugin.cpp"
+                "<!@(node -e \"const fs = require('fs'); function walk(dir) { return fs.readdirSync(dir, {withFileTypes: true}).flatMap(d => d.isDirectory() ? walk(dir + '/' + d.name) : (d.name.endsWith('.cpp') ? [dir + '/' + d.name] : [])); } console.log(walk('src').join(' '));\")"
             ],
 
             "include_dirs": [

@@ -15,6 +15,14 @@
 using namespace std;
 using namespace Napi;
 
+// ==================================
+// classes
+// ==================================
+
+// ==================================
+// methods
+// ==================================
+
 Value AddArraysOpenCL(const CallbackInfo& info);
 
 bool RunOpenCLAddArrays(

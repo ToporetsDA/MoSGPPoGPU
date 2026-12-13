@@ -7,6 +7,36 @@
     <Filter Include="..\src">
       <UniqueIdentifier>{F1003AD6-4B6D-45DF-3F56-5CAC869BF55E}</UniqueIdentifier>
     </Filter>
+    <Filter Include="..">
+      <UniqueIdentifier>{13ED4249-1F9C-5F0F-2651-29A73F3A7059}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="..\src">
+      <UniqueIdentifier>{F1003AD6-4B6D-45DF-3F56-5CAC869BF55E}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="..\src\openCL">
+      <UniqueIdentifier>{6A0A2636-456C-CE2C-50B1-7E71A7DA6BDF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="..">
+      <UniqueIdentifier>{13ED4249-1F9C-5F0F-2651-29A73F3A7059}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="..\src">
+      <UniqueIdentifier>{F1003AD6-4B6D-45DF-3F56-5CAC869BF55E}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="..">
+      <UniqueIdentifier>{13ED4249-1F9C-5F0F-2651-29A73F3A7059}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="..\src">
+      <UniqueIdentifier>{F1003AD6-4B6D-45DF-3F56-5CAC869BF55E}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="..">
+      <UniqueIdentifier>{13ED4249-1F9C-5F0F-2651-29A73F3A7059}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="..\src">
+      <UniqueIdentifier>{F1003AD6-4B6D-45DF-3F56-5CAC869BF55E}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="..\src\workers">
+      <UniqueIdentifier>{24434719-4678-CD93-3308-80364D07A781}</UniqueIdentifier>
+    </Filter>
     <Filter Include="C:">
       <UniqueIdentifier>{F87FD356-0FEB-9BC5-D1FA-368C81420008}</UniqueIdentifier>
     </Filter>
@@ -30,8 +60,20 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\src\getInfoGPU.cpp">
+      <Filter>..\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\openCL\openCLSession.cpp">
+      <Filter>..\src\openCL</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\plugin.cpp">
       <Filter>..\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\runOpenCLAddArrays.cpp">
+      <Filter>..\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\workers\addArraysOpenCLWorker.cpp">
+      <Filter>..\src\workers</Filter>
     </ClCompile>
     <ClCompile Include="C:\MyProjects\MoSGPPoGPU\node_modules\node-gyp\src\win_delay_load_hook.cc">
       <Filter>C:\MyProjects\MoSGPPoGPU\node_modules\node-gyp\src</Filter>
