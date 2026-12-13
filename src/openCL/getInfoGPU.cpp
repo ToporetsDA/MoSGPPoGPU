@@ -1,5 +1,12 @@
 #include "getInfoGPU.h"
 
+#include <CL/cl.h>
+
+#include <string>
+#include <vector>
+
+using namespace std;
+
 // Отримання текстової характеристики OpenCL-платформи.
 string GetPlatformInfo(
     cl_platform_id platform,

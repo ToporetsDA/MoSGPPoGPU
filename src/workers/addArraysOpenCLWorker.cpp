@@ -1,40 +1,76 @@
-#include "addArraysOpenCLWorker.h"
-#include "../runOpenCLAddArrays.h"
+#include "AddArraysOpenCLWorker.h"
+#include "../opencl/OpenCLSession.h"
+
+#include <algorithm>
+#include <exception>
+#include <utility>
 
 AddArraysOpenCLWorker::AddArraysOpenCLWorker(
     const Function& callback,
+    shared_ptr<OpenCLSession> session,
     vector<int32_t> inputA,
-    vector<int32_t> inputB,
-    string kernelSource
+    vector<int32_t> inputB
 )
     : AsyncWorker(callback),
-      inputA(move(inputA)),
-      inputB(move(inputB)),
-      kernelSource(move(kernelSource)) {}
+      session_(move(session)),
+      inputA_(move(inputA)),
+      inputB_(move(inputB)) {}
 
+// Виконується в робочому потоці.
 void AddArraysOpenCLWorker::Execute() {
-    if (RunOpenCLAddArrays(
-        inputA,
-        inputB,
-        kernelSource,
-        output,
-        error
-    ) != 0) {
-        SetError(error);
+
+    try {
+        statusCode_ = session_->AddArrays(
+            inputA_,
+            inputB_,
+            output_,
+            errorMessage_
+        );
+
+    }
+    catch (const exception& exception) {
+        errorMessage_ = exception.what();
+        statusCode_ = OpenCLSession::InternalError;
+    }
+    catch (...) {
+        errorMessage_ = "Unknown native execution error.";
+        statusCode_ = OpenCLSession::InternalError;
     }
 }
 
+// Виконується після завершення Execute().
 void AddArraysOpenCLWorker::OnOK() {
+
     HandleScope scope(Env());
+
+    if (statusCode_ != OpenCLSession::Success) {
+
+        Error jsError = Error::New(
+            Env(),
+            errorMessage_
+        );
+
+        jsError.Value().Set(
+            "code",
+            Number::New(Env(), statusCode_)
+        );
+
+        Callback().Call({
+            jsError.Value(),
+            Env().Undefined()
+        });
+
+        return;
+    }
 
     Int32Array result = Int32Array::New(
         Env(),
-        output.size()
+        output_.size()
     );
 
     copy(
-        output.begin(),
-        output.end(),
+        output_.begin(),
+        output_.end(),
         result.Data()
     );
 
@@ -44,7 +80,9 @@ void AddArraysOpenCLWorker::OnOK() {
     });
 }
 
+// AsyncWorker inner error
 void AddArraysOpenCLWorker::OnError(const Error& error) {
+
     HandleScope scope(Env());
 
     Callback().Call({

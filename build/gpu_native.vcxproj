@@ -49,7 +49,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <AdditionalIncludeDirectories>C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\include\node;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\src;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\deps\openssl\config;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\deps\openssl\openssl\include;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\deps\uv\include;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\deps\zlib;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\deps\v8\include;C:\MyProjects\MoSGPPoGPU\node_modules\node-addon-api;C:\MyProjects\SDKs\OpenCL-SDK\OpenCL-SDK-v2026.05.29-Win-x64\include;..\node_modules\node-addon-api;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/Zc:__cplusplus -std:c++20 /Zm2000 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/Zc:__cplusplus -std:c++20 /Zm2000 /EHsc %(AdditionalOptions)</AdditionalOptions>
       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
       <BufferSecurityCheck>true</BufferSecurityCheck>
       <DebugInformationFormat>OldStyle</DebugInformationFormat>
@@ -92,7 +92,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
       <AdditionalIncludeDirectories>C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\include\node;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\src;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\deps\openssl\config;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\deps\openssl\openssl\include;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\deps\uv\include;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\deps\zlib;C:\Users\User\AppData\Local\node-gyp\Cache\24.24.0\deps\v8\include;C:\MyProjects\MoSGPPoGPU\node_modules\node-addon-api;C:\MyProjects\SDKs\OpenCL-SDK\OpenCL-SDK-v2026.05.29-Win-x64\include;..\node_modules\node-addon-api;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/Zc:__cplusplus -std:c++20 /Zm2000 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/Zc:__cplusplus -std:c++20 /Zm2000 /EHsc %(AdditionalOptions)</AdditionalOptions>
       <BufferSecurityCheck>true</BufferSecurityCheck>
       <DebugInformationFormat>OldStyle</DebugInformationFormat>
       <DisableSpecificWarnings>4351;4355;4800;4251;4275;4244;4267;%(DisableSpecificWarnings)</DisableSpecificWarnings>
@@ -139,17 +139,14 @@
     <None Include="..\binding.gyp"/>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\src\getInfoGPU.cpp">
-      <ObjectFileName>$(IntDir)\src\getInfoGPU.obj</ObjectFileName>
+    <ClCompile Include="..\src\openCL\getInfoGPU.cpp">
+      <ObjectFileName>$(IntDir)\src\openCL\getInfoGPU.obj</ObjectFileName>
     </ClCompile>
     <ClCompile Include="..\src\openCL\openCLSession.cpp">
       <ObjectFileName>$(IntDir)\src\openCL\openCLSession.obj</ObjectFileName>
     </ClCompile>
     <ClCompile Include="..\src\plugin.cpp">
       <ObjectFileName>$(IntDir)\src\plugin.obj</ObjectFileName>
-    </ClCompile>
-    <ClCompile Include="..\src\runOpenCLAddArrays.cpp">
-      <ObjectFileName>$(IntDir)\src\runOpenCLAddArrays.obj</ObjectFileName>
     </ClCompile>
     <ClCompile Include="..\src\workers\addArraysOpenCLWorker.cpp">
       <ObjectFileName>$(IntDir)\src\workers\addArraysOpenCLWorker.obj</ObjectFileName>

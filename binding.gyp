@@ -22,10 +22,17 @@
 
             "msvs_settings": {
                 "VCCLCompilerTool": {
+                    "ExceptionHandling": "Sync",
+
+                    "AdditionalOptions": [
+                        "/EHsc"
+                    ],
+
                     "AdditionalOptions!": [
                         "-fprofile-use=$(SolutionDir)node.profdata"
                     ]
                 },
+
                 "VCLinkerTool": {
                     "AdditionalOptions!": [
                         "-fprofile-use=$(SolutionDir)node.profdata"

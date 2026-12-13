@@ -1,17 +1,22 @@
 #pragma once
+#include "../plugin.h"
 
-#include <napi.h>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
 
-using namespace std;
-using namespace Napi;
+class OpenCLSession;
 
-class AddArraysOpenCLWorker : public AsyncWorker {
+class AddArraysOpenCLWorker final : public AsyncWorker {
+
 public:
+
     AddArraysOpenCLWorker(
         const Function& callback,
+        shared_ptr<OpenCLSession> session,
         vector<int32_t> inputA,
-        vector<int32_t> inputB,
-        string kernelSource
+        vector<int32_t> inputB
     );
 
     void Execute() override;
@@ -19,10 +24,14 @@ public:
     void OnError(const Error& error) override;
 
 private:
-    vector<int32_t> inputA;
-    vector<int32_t> inputB;
-    vector<int32_t> output;
 
-    string kernelSource;
-    string error;
+    shared_ptr<OpenCLSession> session_;
+    
+    vector<int32_t> inputA_;
+    vector<int32_t> inputB_;
+    vector<int32_t> output_;
+
+    string errorMessage_;
+
+    int statusCode_ = 0;
 };
