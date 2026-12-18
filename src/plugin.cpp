@@ -74,13 +74,15 @@ Value InitializeOpenCL(const CallbackInfo& info) {
     Env env = info.Env();
 
     if (
-        info.Length() != 1 ||
-        !info[0].IsString()
+        (info.Length() != 1 && info.Length() != 2) ||
+        !info[0].IsString() ||
+        (info.Length() == 2 && !info[1].IsNumber())
     ) {
         TypeError::New(
             env,
-            "Expected OpenCL kernel source."
+            "Expected kernel source and optional execution slot count."
         ).ThrowAsJavaScriptException();
+
         return env.Null();
     }
 
@@ -98,6 +100,28 @@ Value InitializeOpenCL(const CallbackInfo& info) {
         );
     }
 
+    size_t slotCount = 1;
+
+    if (info.Length() == 2) {
+
+        const double requestedCount = info[1].As<Number>().DoubleValue();
+
+        if (
+            !isfinite(requestedCount) ||
+            requestedCount < 0 ||
+            floor(requestedCount) != requestedCount ||
+            requestedCount > numeric_limits<cl_uint>::max()
+        ) {
+            return MakeInitializationResult(
+                env,
+                OpenCLSession::InvalidSlotCount,
+                "Invalid execution slot count."
+            );
+        }
+
+        slotCount = static_cast<size_t>(requestedCount);
+    }
+
     shared_ptr<OpenCLSession> session;
     string error;
     int status = OpenCLSession::InternalError;
@@ -107,7 +131,7 @@ Value InitializeOpenCL(const CallbackInfo& info) {
         status = session->Initialize(
             kernelSource,
             error,
-            1
+            slotCount
         );
 
     }
