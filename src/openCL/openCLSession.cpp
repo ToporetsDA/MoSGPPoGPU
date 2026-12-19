@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <exception>
 #include <limits>
-#include <string>
-#include <vector>
 
 namespace {
     void SetOpenCLError(

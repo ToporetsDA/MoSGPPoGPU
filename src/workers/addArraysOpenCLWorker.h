@@ -6,6 +6,10 @@
 #include <string>
 #include <vector>
 
+#include <algorithm>
+#include <exception>
+#include <utility>
+
 class OpenCLSession;
 
 class AddArraysOpenCLWorker final : public AsyncWorker {

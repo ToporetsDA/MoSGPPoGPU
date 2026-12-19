@@ -55,33 +55,45 @@ class OpenCLOption {
     }
 
     // Виконання обчислювальної операції.
-    async execute(operation, data) {
+    async execute(task) {
 
         if (!this.initialized) {
-            throw new Error('OpenCL backend is not initialized.')
+            throw new Error('OpenCL option is not initialized.')
         }
 
-        switch (operation) {
-
+        switch (task.operation) {
             case 'addArrays': {
+                // Тимчасовий адаптер для наявного тестового ядра.
+                // Воно приймає два Int32Array.
 
+                if (task.structure !== 'array') {
+                    throw new TypeError(
+                        'addArrays requires array structure.'
+                    )
+                }
+                if (task.details.nodeType !== 'any') {
+                    throw new TypeError(
+                        'addArrays requires nodeType "any".'
+                    )
+                }
                 if (
-                    !data ||
-                    !(data.a instanceof Int32Array) ||
-                    !(data.b instanceof Int32Array)
+                    task.input.length !== 1 ||
+                    !task.input[0] ||
+                    !(task.input[0].a instanceof Int32Array) ||
+                    !(task.input[0].b instanceof Int32Array)
                 ) {
                     throw new TypeError(
-                        'Expected two Int32Array inputs.'
+                        'Expected input containing a record with Int32Array fields a and b.'
                     )
                 }
 
+                const { a, b } = task.input[0]
+
                 return new Promise((resolve, reject) => {
-
                     this.native.addArraysOpenCL(
-                        data.a,
-                        data.b,
+                        a,
+                        b,
                         (error, result) => {
-
                             if (error) {
                                 reject(error)
                             }
@@ -92,9 +104,10 @@ class OpenCLOption {
                     )
                 })
             }
+            //
             default: {
                 throw new Error(
-                    `Unsupported OpenCL operation: ${operation}`
+                    `Unsupported OpenCL operation: ${task.operation}`
                 )
             }
         }

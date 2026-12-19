@@ -3,15 +3,17 @@
 #include <napi.h>
 #include <CL/cl.h>
 
-// #include <cstdint>
+#include <cstdint>
 #include <string>
 #include <vector>
-#include <cmath>
+#include <any>
+// #include <cmath>
+#include <vector>
 
 // OpenCL
-#include <algorithm>
-#include <limits>
-#include <utility>
+// #include <algorithm>
+// #include <limits>
+// #include <utility>
 
 using namespace std;
 using namespace Napi;
@@ -19,6 +21,15 @@ using namespace Napi;
 // ==================================
 // classes
 // ==================================
+
+class Input final {
+
+public:
+    string operatio;
+    string structure;
+    Object details;
+    vector<any> input;
+};
 
 // ==================================
 // methods

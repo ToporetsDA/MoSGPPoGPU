@@ -59,10 +59,14 @@ const main = async () => {
         // Перевіряємо виконання через обрану опцію.
         const a = new Int32Array([1, 2, 3, 4, 5])
         const b = new Int32Array([10, 20, 30, 40, 50])
-        const result = await manager.execute(
-            'addArrays',
-            { a, b }
-        )
+        const result = await manager.execute({
+            operation: 'addArrays',
+            structure: 'array',
+            details: {
+                nodeType: 'any'
+            },
+            input: [{ a, b }]
+        })
 
         assert.deepEqual(
             Array.from(result),

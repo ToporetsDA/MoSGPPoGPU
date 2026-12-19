@@ -139,6 +139,9 @@
     <None Include="..\binding.gyp"/>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\src\data\InputFormatter.cpp">
+      <ObjectFileName>$(IntDir)\src\data\InputFormatter.obj</ObjectFileName>
+    </ClCompile>
     <ClCompile Include="..\src\openCL\getInfoGPU.cpp">
       <ObjectFileName>$(IntDir)\src\openCL\getInfoGPU.obj</ObjectFileName>
     </ClCompile>

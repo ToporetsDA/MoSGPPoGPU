@@ -1,10 +1,6 @@
 #include "AddArraysOpenCLWorker.h"
 #include "../opencl/OpenCLSession.h"
 
-#include <algorithm>
-#include <exception>
-#include <utility>
-
 AddArraysOpenCLWorker::AddArraysOpenCLWorker(
     const Function& callback,
     shared_ptr<OpenCLSession> session,

@@ -124,15 +124,31 @@ class ComputeManager {
     }
 
     // Передавання завдання активному backend-у.
-    async execute(operation, data) {
+    async execute(task) {
 
         if (!this.activeOption) {
             throw new Error('ComputeManager is not initialized.')
         }
-        return this.activeOption.execute(
-            operation,
-            data
-        )
+        if (!task || typeof task !== 'object' || Array.isArray(task)) {
+            throw new TypeError('Expected a ComputeTask object.')
+        }
+
+        const { operation, structure, details, input } = task
+
+        if (typeof operation !== 'string' || !operation.trim()) {
+            throw new TypeError('Invalid operation.')
+        }
+        if (!['val', 'array', 'tree'].includes(structure)) {
+            throw new TypeError('Invalid input structure.')
+        }
+        if (!details || typeof details !== 'object' || Array.isArray(details)) {
+            throw new TypeError('Expected details object.')
+        }
+        if (!Array.isArray(input)) {
+            throw new TypeError('Input must be an array.')
+        }
+
+        return this.activeOption.execute(task)
     }
 
     // Отримання інформації про активний backend.

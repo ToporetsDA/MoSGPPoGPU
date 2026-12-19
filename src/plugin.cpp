@@ -1,5 +1,7 @@
 #include "plugin.h"
 
+#include "data/InputFormatter.h"
+
 #include "opencl/OpenCLSession.h"
 #include "opencl/getInfoGPU.h"
 
@@ -11,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -66,6 +69,256 @@ namespace {
         error.ThrowAsJavaScriptException();
     }
 
+}
+
+// Тимчасова функція перевірки InputFormatter.
+// Тимчасова функція перевірки InputFormatter.
+Value TestPrepareInput(const CallbackInfo& info) {
+
+    Env env = info.Env();
+
+    // Перевіряємо аргумент.
+    if (
+        info.Length() != 1 ||
+        !info[0].IsObject() ||
+        info[0].IsNull() ||
+        info[0].IsArray()
+    ) {
+        TypeError::New(
+            env,
+            "Expected a ComputeTask object."
+        ).ThrowAsJavaScriptException();
+        return env.Null();
+    }
+
+    PreparedData prepared;
+    string error;
+
+    // Викликаємо форматувальник.
+    FormatterStatus status = InputFormatter::Prepare(
+        info[0].As<Object>(),
+        prepared,
+        error
+    );
+
+    // Формуємо результат для JavaScript.
+    Object result = Object::New(env);
+    result.Set(
+        "status",
+        Number::New(env, static_cast<int>(status))
+    );
+    result.Set(
+        "error",
+        error.empty()
+            ? env.Null()
+            : String::New(env, error)
+    );
+    if (status != FormatterStatus::Success) {
+        return result;
+    }
+
+    // Повертаємо характеристики підготовлених даних.
+    result.Set(
+        "elementCount",
+        Number::New(
+            env,
+            static_cast<double>(prepared.elementCount)
+        )
+    );
+    result.Set(
+        "byteLength",
+        Number::New(
+            env,
+            static_cast<double>(prepared.valueBytes.size())
+        )
+    );
+
+    // Діагностично декодуємо підготовлені значення.
+    switch (prepared.valueType) {
+
+        // Int32: чотири байти на елемент.
+        case GpuValueType::Int32: {
+
+            const size_t expectedBytes = prepared.elementCount * sizeof(int32_t);
+
+            if (prepared.valueBytes.size() != expectedBytes) {
+                Error::New(
+                    env,
+                    "Invalid Int32 data size."
+                ).ThrowAsJavaScriptException();
+                return env.Null();
+            }
+
+            Int32Array values = Int32Array::New(
+                env,
+                prepared.elementCount
+            );
+
+            if (!prepared.valueBytes.empty()) {
+                memcpy(
+                    values.Data(),
+                    prepared.valueBytes.data(),
+                    prepared.valueBytes.size()
+                );
+            }
+
+            result.Set("valueType", String::New(env, "int32"));
+            result.Set("values", values);
+
+            break;
+        }
+
+        // Boolean: один байт на елемент.
+        case GpuValueType::Boolean: {
+
+            if (prepared.valueBytes.size() != prepared.elementCount) {
+                Error::New(
+                    env,
+                    "Invalid Boolean data size."
+                ).ThrowAsJavaScriptException();
+                return env.Null();
+            }
+
+            Array values = Array::New(
+                env,
+                prepared.elementCount
+            );
+
+            for (size_t i = 0; i < prepared.elementCount; ++i) {
+
+                const uint8_t value = prepared.valueBytes[i];
+
+                if (value > 1) {
+                    Error::New(
+                        env,
+                        "Invalid Boolean value."
+                    ).ThrowAsJavaScriptException();
+                    return env.Null();
+                }
+
+                values.Set(
+                    static_cast<uint32_t>(i),
+                    Boolean::New(env, value != 0)
+                );
+            }
+
+            result.Set("valueType", String::New(env, "boolean"));
+            result.Set("values", values);
+
+            break;
+        }
+
+        // String: UTF-8 байти та таблиця зміщень.
+        case GpuValueType::String: {
+
+            if (prepared.stringOffsets.size() != prepared.elementCount + 1) {
+                Error::New(
+                    env,
+                    "Invalid string offsets count."
+                ).ThrowAsJavaScriptException();
+                return env.Null();
+            }
+
+            if (
+                prepared.stringOffsets.empty() ||
+                prepared.stringOffsets.front() != 0 ||
+                prepared.stringOffsets.back() != prepared.valueBytes.size()
+            ) {
+                Error::New(
+                    env,
+                    "Invalid string offsets boundaries."
+                ).ThrowAsJavaScriptException();
+                return env.Null();
+            }
+
+            Array values = Array::New(
+                env,
+                prepared.elementCount
+            );
+            Array offsets = Array::New(
+                env,
+                prepared.stringOffsets.size()
+            );
+
+            // Відновлюємо кожний рядок за його межами.
+            for (size_t i = 0; i < prepared.elementCount; ++i) {
+
+                const size_t start = prepared.stringOffsets[i];
+                const size_t end = prepared.stringOffsets[i + 1];
+
+                if (start > end || end > prepared.valueBytes.size()) {
+                    Error::New(
+                        env,
+                        "Invalid string offset."
+                    ).ThrowAsJavaScriptException();
+                    return env.Null();
+                }
+
+                string decoded;
+                if (end > start) {
+                    decoded.assign(
+                        reinterpret_cast<const char*>(
+                            prepared.valueBytes.data() + start
+                        ),
+                        end - start
+                    );
+                }
+                values.Set(
+                    static_cast<uint32_t>(i),
+                    String::New(env, decoded)
+                );
+            }
+
+            // Повертаємо зміщення для перевірки в тестах.
+            for (size_t i = 0; i < prepared.stringOffsets.size(); ++i) {
+                offsets.Set(
+                    static_cast<uint32_t>(i),
+                    Number::New(
+                        env,
+                        static_cast<double>(prepared.stringOffsets[i])
+                    )
+                );
+            }
+
+            result.Set("valueType", String::New(env, "string"));
+            result.Set("values", values);
+            result.Set("stringOffsets", offsets);
+
+            break;
+        }
+
+        default: {
+            Error::New(
+                env,
+                "Unsupported diagnostic value type."
+            ).ThrowAsJavaScriptException();
+            return env.Null();
+        }
+    }
+
+    // Повертаємо позиції вузлів дерева.
+    if (prepared.structure == DataStructure::Tree) {
+
+        Array positions = Array::New(env, prepared.treePositions.size());
+
+        for (size_t i = 0; i < prepared.treePositions.size(); ++i) {
+
+            const auto& position = prepared.treePositions[i];
+
+            Object item = Object::New(env);
+
+            item.Set("rootIndex", Number::New(env, position.rootIndex));
+            item.Set("parentIndex", Number::New(env, position.parentIndex));
+            item.Set("childIndex", Number::New(env, position.childIndex));
+
+            positions.Set(static_cast<uint32_t>(i), item);
+        }
+
+        result.Set("positions", positions);
+        result.Set("backTrace", Boolean::New(env, prepared.backTrace));
+    }
+
+    return result;
 }
 
 // One-time init. OpenCL
@@ -307,6 +560,12 @@ Object Init(
     exports.Set(
         "disposeOpenCL",
         Function::New(env, DisposeOpenCL)
+    );
+
+
+    exports.Set(
+        "testPrepareInput",
+        Function::New(env, TestPrepareInput)
     );
 
     return exports;

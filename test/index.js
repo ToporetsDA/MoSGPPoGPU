@@ -151,10 +151,14 @@ const main = async () => {
             const expected = addArraysCPU(a, b)
 
             // Виконання через ComputeManager.
-            const actual = await manager.execute(
-                'addArrays',
-                { a, b }
-            )
+            const actual = await manager.execute({
+                operation: 'addArrays',
+                structure: 'array',
+                details: {
+                    nodeType: 'any'
+                },
+                input: [{ a, b }]
+            })
 
             // Перевірка результатів.
             if (!verifyResults(expected, actual)) {
