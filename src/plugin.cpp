@@ -135,7 +135,6 @@ Value TestPrepareInput(const CallbackInfo& info) {
 
     // Діагностично декодуємо підготовлені значення.
     switch (prepared.valueType) {
-
         // Int32: чотири байти на елемент.
         case GpuValueType::Int32: {
 
@@ -167,7 +166,6 @@ Value TestPrepareInput(const CallbackInfo& info) {
 
             break;
         }
-
         // Boolean: один байт на елемент.
         case GpuValueType::Boolean: {
 
@@ -207,7 +205,6 @@ Value TestPrepareInput(const CallbackInfo& info) {
 
             break;
         }
-
         // String: UTF-8 байти та таблиця зміщень.
         case GpuValueType::String: {
 
@@ -286,7 +283,6 @@ Value TestPrepareInput(const CallbackInfo& info) {
 
             break;
         }
-
         default: {
             Error::New(
                 env,
@@ -319,6 +315,327 @@ Value TestPrepareInput(const CallbackInfo& info) {
     }
 
     return result;
+}
+
+// Тимчасова функція перевірки InputFormatter::Restore().
+Value TestRestoreInput(const CallbackInfo& info) {
+
+    Env env = info.Env();
+
+    if (
+        info.Length() != 2 ||
+        !info[0].IsObject() ||
+        info[0].IsNull() ||
+        info[0].IsArray() ||
+        !info[1].IsObject() ||
+        info[1].IsNull() ||
+        info[1].IsArray()
+    ) {
+        TypeError::New(
+            env,
+            "Expected a ComputeTask object and a result object."
+        ).ThrowAsJavaScriptException();
+
+        return env.Null();
+    }
+
+    // Формуємо однакову структуру відповіді для всіх випадків.
+    auto makeResponse = [&](
+        FormatterStatus status,
+        const string& error,
+        Value output
+    ) {
+
+        Object response = Object::New(env);
+
+        response.Set(
+            "status",
+            Number::New(env, static_cast<int>(status))
+        );
+
+        response.Set(
+            "error",
+            error.empty() ? env.Null() : String::New(env, error)
+        );
+
+        response.Set("output", output);
+
+        return response;
+    };
+
+    try {
+
+        // 1. Готуємо початкові дані.
+
+        PreparedData prepared;
+        string error;
+
+        FormatterStatus status = InputFormatter::Prepare(
+            info[0].As<Object>(),
+            prepared,
+            error
+        );
+
+        if (status != FormatterStatus::Success) {
+            return makeResponse(status, error, env.Null());
+        }
+
+        // 2. Перевіряємо опис результату.
+
+        Object resultObject = info[1].As<Object>();
+
+        if (
+            !resultObject.Has("structure") ||
+            !resultObject.Get("structure").IsString()
+        ) {
+            return makeResponse(
+                FormatterStatus::InvalidStructure,
+                "Missing or invalid result structure.",
+                env.Null()
+            );
+        }
+
+        if (
+            !resultObject.Has("valueType") ||
+            !resultObject.Get("valueType").IsString()
+        ) {
+            return makeResponse(
+                FormatterStatus::InvalidDetails,
+                "Missing or invalid result valueType.",
+                env.Null()
+            );
+        }
+
+        if (
+            !resultObject.Has("values") ||
+            !resultObject.Get("values").IsArray()
+        ) {
+            return makeResponse(
+                FormatterStatus::InvalidInput,
+                "Result values must be an array.",
+                env.Null()
+            );
+        }
+
+        // 3. Формуємо ResultData.
+
+        ResultData result;
+
+        const string structureName =
+            resultObject.Get("structure").As<String>().Utf8Value();
+
+        if (structureName == "val") {
+            result.structure = DataStructure::Val;
+        }
+        else if (structureName == "array") {
+            result.structure = DataStructure::Array;
+        }
+        else if (structureName == "tree") {
+            result.structure = DataStructure::Tree;
+        }
+        else {
+            return makeResponse(
+                FormatterStatus::InvalidStructure,
+                "Unsupported result structure: " + structureName,
+                env.Null()
+            );
+        }
+
+        const string typeName =
+            resultObject.Get("valueType").As<String>().Utf8Value();
+
+        if (typeName == "int32") {
+            result.valueType = GpuValueType::Int32;
+        }
+        else if (typeName == "boolean") {
+            result.valueType = GpuValueType::Boolean;
+        }
+        else if (typeName == "string") {
+            result.valueType = GpuValueType::String;
+        }
+        else if (
+            typeName == "int64" ||
+            typeName == "float32" ||
+            typeName == "float64"
+        ) {
+            return makeResponse(
+                FormatterStatus::NotImplemented,
+                "This result value type is not implemented yet.",
+                env.Null()
+            );
+        }
+        else {
+            return makeResponse(
+                FormatterStatus::UnsupportedNodeType,
+                "Unsupported result value type: " + typeName,
+                env.Null()
+            );
+        }
+
+        Array values = resultObject.Get("values").As<Array>();
+
+        const size_t count = values.Length();
+
+        result.elementCount = count;
+
+        // 4. Кодуємо значення відповідно до оголошеного типу.
+
+        switch (result.valueType) {
+
+            case GpuValueType::Int32: {
+
+                if (count > numeric_limits<size_t>::max() / sizeof(int32_t)) {
+                    return makeResponse(
+                        FormatterStatus::InvalidInput,
+                        "Result is too large.",
+                        env.Null()
+                    );
+                }
+
+                result.valueBytes.resize(count * sizeof(int32_t));
+
+                for (size_t i = 0; i < count; ++i) {
+
+                    Value item = values.Get(static_cast<uint32_t>(i));
+
+                    if (!item.IsNumber()) {
+                        return makeResponse(
+                            FormatterStatus::InvalidValue,
+                            "Expected Int32 value at index " + to_string(i) + ".",
+                            env.Null()
+                        );
+                    }
+
+                    const double number = item.As<Number>().DoubleValue();
+
+                    if (
+                        !isfinite(number) ||
+                        trunc(number) != number ||
+                        number < numeric_limits<int32_t>::min() ||
+                        number > numeric_limits<int32_t>::max()
+                    ) {
+                        return makeResponse(
+                            FormatterStatus::InvalidValue,
+                            "Invalid Int32 value at index " + to_string(i) + ".",
+                            env.Null()
+                        );
+                    }
+
+                    const int32_t value = static_cast<int32_t>(number);
+
+                    memcpy(
+                        result.valueBytes.data() + i * sizeof(int32_t),
+                        &value,
+                        sizeof(int32_t)
+                    );
+                }
+
+                break;
+            }
+
+            case GpuValueType::Boolean: {
+
+                result.valueBytes.reserve(count);
+
+                for (size_t i = 0; i < count; ++i) {
+
+                    Value item = values.Get(static_cast<uint32_t>(i));
+
+                    if (!item.IsBoolean()) {
+                        return makeResponse(
+                            FormatterStatus::InvalidValue,
+                            "Expected Boolean value at index " + to_string(i) + ".",
+                            env.Null()
+                        );
+                    }
+
+                    result.valueBytes.push_back(
+                        item.As<Boolean>().Value() ? 1 : 0
+                    );
+                }
+
+                break;
+            }
+
+            case GpuValueType::String: {
+
+                result.stringOffsets.reserve(count + 1);
+                result.stringOffsets.push_back(0);
+
+                for (size_t i = 0; i < count; ++i) {
+
+                    Value item = values.Get(static_cast<uint32_t>(i));
+
+                    if (!item.IsString()) {
+                        return makeResponse(
+                            FormatterStatus::InvalidValue,
+                            "Expected String value at index " + to_string(i) + ".",
+                            env.Null()
+                        );
+                    }
+
+                    const string value = item.As<String>().Utf8Value();
+
+                    if (!value.empty()) {
+
+                        const auto* bytes =
+                            reinterpret_cast<const uint8_t*>(value.data());
+
+                        result.valueBytes.insert(
+                            result.valueBytes.end(),
+                            bytes,
+                            bytes + value.size()
+                        );
+                    }
+
+                    result.stringOffsets.push_back(
+                        result.valueBytes.size()
+                    );
+                }
+
+                break;
+            }
+
+            default: {
+
+                return makeResponse(
+                    FormatterStatus::NotImplemented,
+                    "Unsupported result value type.",
+                    env.Null()
+                );
+            }
+        }
+
+        // 5. Відновлюємо JavaScript-структуру.
+
+        Value restored = env.Null();
+
+        status = InputFormatter::Restore(
+            env,
+            prepared,
+            result,
+            restored,
+            error
+        );
+
+        if (status != FormatterStatus::Success) {
+            return makeResponse(status, error, env.Null());
+        }
+
+        return makeResponse(
+            FormatterStatus::Success,
+            "",
+            restored
+        );
+    }
+    catch (const exception& e) {
+
+        return makeResponse(
+            FormatterStatus::InternalError,
+            e.what(),
+            env.Null()
+        );
+    }
 }
 
 // One-time init. OpenCL
@@ -566,6 +883,11 @@ Object Init(
     exports.Set(
         "testPrepareInput",
         Function::New(env, TestPrepareInput)
+    );
+
+    exports.Set(
+        "testRestoreInput",
+        Function::New(env, TestRestoreInput)
     );
 
     return exports;

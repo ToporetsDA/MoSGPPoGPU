@@ -11,6 +11,7 @@
 #include <numeric>
 #include <exception>
 #include <cstdint>
+#include <algorithm>
 
 using namespace std;
 using namespace Napi;
@@ -43,6 +44,15 @@ public:
     static FormatterStatus Prepare(
         const Object& task,
         PreparedData& output,
+        string& error
+    );
+
+    // Відновлення структури результату обчислення.
+    static FormatterStatus Restore(
+        Env env,
+        const PreparedData& prepared,
+        const ResultData& result,
+        Value& output,
         string& error
     );
 

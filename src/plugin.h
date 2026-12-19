@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 #include <any>
-// #include <cmath>
+#include <cmath>
 #include <vector>
 
 // OpenCL
@@ -60,3 +60,7 @@ Value GetOpenCLDevices(const CallbackInfo& info);
 Value AddArrays(const CallbackInfo& info);
 
 Object Init(Env env, Object exports);
+
+Value TestPrepareInput(const CallbackInfo& info);
+
+Value TestRestoreInput(const CallbackInfo& info);
