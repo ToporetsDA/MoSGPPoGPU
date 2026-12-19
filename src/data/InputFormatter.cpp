@@ -161,7 +161,7 @@ FormatterStatus InputFormatter::Prepare(
     // 5. Визначаємо тип структури.
 
     if (structure == "val") {
-        return PrepareVal(
+        return HandleVal(
             input,
             details,
             output,
@@ -171,7 +171,7 @@ FormatterStatus InputFormatter::Prepare(
 
     if (structure == "array") {
 
-        return PrepareArray(
+        return HandleArray(
             input,
             details,
             output,
@@ -180,7 +180,7 @@ FormatterStatus InputFormatter::Prepare(
     }
 
     if (structure == "tree") {
-        return PrepareTree(
+        return HandleTree(
             input,
             details,
             output,
@@ -193,7 +193,7 @@ FormatterStatus InputFormatter::Prepare(
 }
 
 // Форматування масиву простих значень.
-FormatterStatus InputFormatter::PrepareVal(
+FormatterStatus InputFormatter::HandleVal(
     const Array& input,
     const Object& details,
     PreparedData& output,
@@ -268,7 +268,7 @@ FormatterStatus InputFormatter::PrepareVal(
 }
 
 // Форматування масиву об'єктів.
-FormatterStatus InputFormatter::PrepareArray(
+FormatterStatus InputFormatter::HandleArray(
     const Array& input,
     const Object& details,
     PreparedData& output,
@@ -370,7 +370,7 @@ FormatterStatus InputFormatter::PrepareArray(
 }
 
 // Форматування дерева.
-FormatterStatus InputFormatter::PrepareTree(
+FormatterStatus InputFormatter::HandleTree(
     const Array& input,
     const Object& details,
     PreparedData& output,
@@ -608,422 +608,6 @@ FormatterStatus InputFormatter::PrepareTree(
     catch (const exception& e) {
         output = PreparedData{};
         error = e.what();
-        return FormatterStatus::InternalError;
-    }
-}
-
-// Відновлення структури результату GPU-обчислення.
-FormatterStatus InputFormatter::Restore(
-    Env env,
-    const PreparedData& prepared,
-    const ResultData& result,
-    Value& output,
-    string& error
-) {
-    error.clear();
-    output = env.Undefined();
-
-    auto fail = [&](FormatterStatus status, const string& message) {
-        error = message;
-        output = env.Undefined();
-        return status;
-    };
-
-    try {
-        // 1. Перевіряємо сумісність структур.
-
-        if (result.structure != prepared.structure) {
-            return fail(
-                FormatterStatus::InvalidStructure,
-                "Result structure does not match prepared input structure."
-            );
-        }
-        if (result.elementCount != prepared.elementCount) {
-            return fail(
-                FormatterStatus::InvalidInput,
-                "Result element count does not match prepared input."
-            );
-        }
-        const size_t count = result.elementCount;
-        if (count > numeric_limits<uint32_t>::max()) {
-            return fail(
-                FormatterStatus::InvalidInput,
-                "Result contains too many elements for a JavaScript array."
-            );
-        }
-
-        // 2. Декодуємо результати в JavaScript-значення.
-
-        vector<Value> values;
-        values.reserve(count);
-
-        switch (result.valueType) {
-            case GpuValueType::Int32: {
-
-                if (count > numeric_limits<size_t>::max() / sizeof(int32_t) ||
-                    result.valueBytes.size() != count * sizeof(int32_t)) {
-                        
-                    return fail(
-                        FormatterStatus::InvalidValue,
-                        "Invalid Int32 result buffer size."
-                    );
-                }
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    int32_t value = 0;
-                    memcpy(
-                        &value,
-                        result.valueBytes.data() + i * sizeof(int32_t),
-                        sizeof(int32_t)
-                    );
-                    values.push_back(Number::New(env, value));
-                }
-                break;
-            }
-            case GpuValueType::Boolean: {
-
-                if (result.valueBytes.size() != count) {
-                    return fail(
-                        FormatterStatus::InvalidValue,
-                        "Invalid Boolean result buffer size."
-                    );
-                }
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    const uint8_t value = result.valueBytes[i];
-                    if (value > 1) {
-                        return fail(
-                            FormatterStatus::InvalidValue,
-                            "Invalid Boolean value in result buffer."
-                        );
-                    }
-                    values.push_back(Boolean::New(env, value == 1));
-                }
-                break;
-            }
-            case GpuValueType::String: {
-
-                if (count == numeric_limits<size_t>::max() ||
-                    result.stringOffsets.size() != count + 1) {
-
-                    return fail(
-                        FormatterStatus::InvalidValue,
-                        "Invalid String result offsets."
-                    );
-                }
-
-                if (result.stringOffsets.front() != 0 ||
-                    result.stringOffsets.back() != result.valueBytes.size()) {
-
-                    return fail(
-                        FormatterStatus::InvalidValue,
-                        "Invalid String result boundaries."
-                    );
-                }
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    const size_t start = result.stringOffsets[i];
-                    const size_t end = result.stringOffsets[i + 1];
-
-                    if (start > end || end > result.valueBytes.size()) {
-                        return fail(
-                            FormatterStatus::InvalidValue,
-                            "Invalid String offset at index " + to_string(i) + "."
-                        );
-                    }
-
-                    string value;
-                    if (end > start) {
-                        value.assign(
-                            reinterpret_cast<const char*>(
-                                result.valueBytes.data() + start
-                            ),
-                            end - start
-                        );
-                    }
-                    values.push_back(String::New(env, value));
-                }
-                break;
-            }
-            default: {
-                return fail(
-                    FormatterStatus::NotImplemented,
-                    "Restore does not support this GPU value type yet."
-                );
-            }
-        }
-
-        // 3. Відновлюємо початкову структуру.
-
-        switch (prepared.structure) {
-
-            // ----------------------------------------
-            // VAL
-            // ----------------------------------------
-
-            case DataStructure::Val: {
-
-                Array restored = Array::New(env, static_cast<uint32_t>(count));
-                for (size_t i = 0; i < count; ++i) {
-                    restored.Set(
-                        static_cast<uint32_t>(i),
-                        values[i]
-                    );
-                }
-
-                output = restored;
-                return FormatterStatus::Success;
-            }
-
-            // ----------------------------------------
-            // ARRAY
-            // ----------------------------------------
-
-            case DataStructure::Array: {
-
-                if (prepared.comparisonField.empty()) {
-                    return fail(
-                        FormatterStatus::MissingComparisonField,
-                        "Prepared comparisonField is empty."
-                    );
-                }
-                if (prepared.sourceIndices.size() != count) {
-                    return fail(
-                        FormatterStatus::InvalidInput,
-                        "Invalid sourceIndices size."
-                    );
-                }
-
-                const String fieldKey = String::New(env, prepared.comparisonField);
-                Array restored = Array::New(env, static_cast<uint32_t>(count));
-                vector<bool> assigned(count, false);
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    const size_t sourceIndex = prepared.sourceIndices[i];
-
-                    if (sourceIndex >= count || assigned[sourceIndex]) {
-                        return fail(
-                            FormatterStatus::InvalidInput,
-                            "Invalid or duplicated source index."
-                        );
-                    }
-
-                    assigned[sourceIndex] = true;
-
-                    Object record = Object::New(env);
-                    record.Set(fieldKey, values[i]);
-                    restored.Set(
-                        static_cast<uint32_t>(sourceIndex),
-                        record
-                    );
-                }
-
-                output = restored;
-                return FormatterStatus::Success;
-            }
-
-            // ----------------------------------------
-            // TREE
-            // ----------------------------------------
-
-            case DataStructure::Tree: {
-
-                if (prepared.comparisonField.empty()) {
-                    return fail(
-                        FormatterStatus::MissingComparisonField,
-                        "Prepared comparisonField is empty."
-                    );
-                }
-                if (prepared.childrenField.empty()) {
-                    return fail(
-                        FormatterStatus::MissingChildrenField,
-                        "Prepared childrenField is empty."
-                    );
-                }
-                if (prepared.comparisonField == prepared.childrenField) {
-                    return fail(
-                        FormatterStatus::InvalidDetails,
-                        "comparisonField and childrenField must be different."
-                    );
-                }
-                if (prepared.treePositions.size() != count) {
-                    return fail(
-                        FormatterStatus::InvalidInput,
-                        "Invalid treePositions size."
-                    );
-                }
-
-                const String comparisonKey = String::New(env, prepared.comparisonField);
-                const String childrenKey   = String::New(env, prepared.childrenField);
-
-                // 3.1. Визначаємо кількість коренів.
-
-                size_t rootCount = 0;
-                for (const auto& position : prepared.treePositions) {
-                    if (position.parentIndex == -1) {
-                        ++rootCount;
-                    }
-                }
-
-                vector<size_t> rootNodes(rootCount, numeric_limits<size_t>::max());
-                vector<vector<pair<int32_t, size_t>>> childNodes(count);
-
-                // 3.2. Перевіряємо позиції вузлів.
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    const TreeNodePosition& position = prepared.treePositions[i];
-                    if (position.parentIndex == -1) {
-
-                        // Кореневий вузол.
-                        if (position.childIndex != -1 ||
-                            position.rootIndex >= rootCount ||
-                            rootNodes[position.rootIndex] != numeric_limits<size_t>::max()) {
-
-                            return fail(
-                                FormatterStatus::InvalidInput,
-                                "Invalid root node position."
-                            );
-                        }
-                        rootNodes[position.rootIndex] = i;
-                    }
-                    else {
-
-                        if (position.parentIndex < 0 ||
-                            static_cast<size_t>(position.parentIndex) >= i ||
-                            position.childIndex < 0) {
-
-                            return fail(
-                                FormatterStatus::InvalidInput,
-                                "Invalid child node position."
-                            );
-                        }
-                        const size_t parentIndex = static_cast<size_t>(position.parentIndex);
-
-                        if (prepared.treePositions[parentIndex].rootIndex != position.rootIndex) {
-                            return fail(
-                                FormatterStatus::InvalidInput,
-                                "Child node belongs to a different root."
-                            );
-                        }
-
-                        childNodes[parentIndex].push_back({
-                            position.childIndex,
-                            i
-                        });
-                    }
-                }
-
-                // 3.3. Перевіряємо, що всі корені присутні.
-
-                for (size_t i = 0; i < rootCount; ++i) {
-                    if (rootNodes[i] == numeric_limits<size_t>::max()) {
-                        return fail(
-                            FormatterStatus::InvalidInput,
-                            "Missing root node."
-                        );
-                    }
-                }
-
-                // 3.4. Сортуємо дітей за початковими індексами
-                // та перевіряємо відсутність пропусків.
-
-                for (auto& children : childNodes) {
-
-                    sort(
-                        children.begin(),
-                        children.end(),
-                        [](const auto& a, const auto& b) {
-                            return a.first < b.first;
-                        }
-                    );
-
-                    for (size_t i = 0; i < children.size(); ++i) {
-                        if (children[i].first != static_cast<int32_t>(i)) {
-                            return fail(
-                                FormatterStatus::InvalidInput,
-                                "Invalid child indices in tree."
-                            );
-                        }
-                    }
-                }
-
-                // 3.5. Створюємо об'єкти вузлів.
-
-                vector<Object> nodes;
-                nodes.reserve(count);
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    Object node = Object::New(env);
-                    node.Set(comparisonKey, values[i]);
-
-                    // Навіть у листків childrenField буде порожнім масивом.
-                    node.Set(
-                        childrenKey,
-                        Array::New(env)
-                    );
-                    nodes.push_back(node);
-                }
-
-                // 3.6. Відновлюємо зв'язки між батьками та дітьми.
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    const auto& children = childNodes[i];
-
-                    if (children.empty()) {
-                        continue;
-                    }
-
-                    Array restoredChildren = Array::New(
-                        env,
-                        static_cast<uint32_t>(children.size())
-                    );
-
-                    for (size_t j = 0; j < children.size(); ++j) {
-                        const size_t childNodeIndex = children[j].second;
-                        restoredChildren.Set(
-                            static_cast<uint32_t>(j),
-                            nodes[childNodeIndex]
-                        );
-                    }
-
-                    nodes[i].Set(childrenKey, restoredChildren);
-                }
-
-                // 3.7. Відновлюємо масив кореневих вузлів.
-
-                Array restoredRoots = Array::New(
-                    env,
-                    static_cast<uint32_t>(rootCount)
-                );
-
-                for (size_t i = 0; i < rootCount; ++i) {
-                    restoredRoots.Set(
-                        static_cast<uint32_t>(i),
-                        nodes[rootNodes[i]]
-                    );
-                }
-
-                output = restoredRoots;
-                return FormatterStatus::Success;
-            }
-            default: {
-                return fail(
-                    FormatterStatus::InvalidStructure,
-                    "Unsupported prepared data structure."
-                );
-            }
-        }
-    }
-    catch (const exception& e) {
-        error = e.what();
-        output = env.Undefined();
         return FormatterStatus::InternalError;
     }
 }

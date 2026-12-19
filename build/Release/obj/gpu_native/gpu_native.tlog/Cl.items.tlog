@@ -1,4 +1,5 @@
 C:\MyProjects\MoSGPPoGPU\src\data\InputFormatter.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\data\InputFormatter.obj
+C:\MyProjects\MoSGPPoGPU\src\data\OutputFormatter.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\data\OutputFormatter.obj
 C:\MyProjects\MoSGPPoGPU\src\openCL\getInfoGPU.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\openCL\getInfoGPU.obj
 C:\MyProjects\MoSGPPoGPU\src\openCL\openCLSession.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\openCL\openCLSession.obj
 C:\MyProjects\MoSGPPoGPU\src\plugin.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\plugin.obj

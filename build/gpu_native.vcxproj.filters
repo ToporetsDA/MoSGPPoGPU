@@ -16,6 +16,15 @@
     <Filter Include="..\src">
       <UniqueIdentifier>{F1003AD6-4B6D-45DF-3F56-5CAC869BF55E}</UniqueIdentifier>
     </Filter>
+    <Filter Include="..\src\data">
+      <UniqueIdentifier>{42615029-A25C-DB0D-0E9B-3B8CEDD42CEB}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="..">
+      <UniqueIdentifier>{13ED4249-1F9C-5F0F-2651-29A73F3A7059}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="..\src">
+      <UniqueIdentifier>{F1003AD6-4B6D-45DF-3F56-5CAC869BF55E}</UniqueIdentifier>
+    </Filter>
     <Filter Include="..\src\openCL">
       <UniqueIdentifier>{6A0A2636-456C-CE2C-50B1-7E71A7DA6BDF}</UniqueIdentifier>
     </Filter>
@@ -67,6 +76,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\src\data\InputFormatter.cpp">
+      <Filter>..\src\data</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\data\OutputFormatter.cpp">
       <Filter>..\src\data</Filter>
     </ClCompile>
     <ClCompile Include="..\src\openCL\getInfoGPU.cpp">

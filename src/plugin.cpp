@@ -1,6 +1,7 @@
 #include "plugin.h"
 
 #include "data/InputFormatter.h"
+#include "data/OutputFormatter.h"
 
 #include "opencl/OpenCLSession.h"
 #include "opencl/getInfoGPU.h"
@@ -610,7 +611,7 @@ Value TestRestoreInput(const CallbackInfo& info) {
 
         Value restored = env.Null();
 
-        status = InputFormatter::Restore(
+        status = OutputFormatter::Restore(
             env,
             prepared,
             result,

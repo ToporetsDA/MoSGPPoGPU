@@ -448,6 +448,4 @@ assert.deepEqual(
 
 console.log('String tree formatting successful.')
 
-
-
 console.log('\nAll InputFormatter tests passed.')
