@@ -1,7 +1,7 @@
 
 const assert = require('node:assert/strict')
 
-const OpenCLOption = require('../js/options/openCL')
+const OpenCLOption = require('../../js/options/openCL')
 
 const main = async () => {
 
@@ -22,10 +22,16 @@ const main = async () => {
         const b = new Int32Array([10, 20, 30, 40, 50])
 
         // Виконання через загальний інтерфейс.
-        const result = await option.execute(
-            'addArrays',
-            { a, b }
-        )
+        const result = await option.execute({
+            operation: 'addArrays',
+            structure: 'array',
+            details: {
+                nodeType: 'any'
+            },
+            input: [
+                { a, b }
+            ]
+        })
 
         // Перевірка.
         assert.deepEqual(

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 
-const ComputeManager = require('../js/computeManager')
+const ComputeManager = require('../../js/computeManager')
 
 const main = async () => {
 

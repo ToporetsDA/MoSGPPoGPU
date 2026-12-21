@@ -5,7 +5,7 @@ const path = require('node:path')
 const native = require(
     path.resolve(
         __dirname,
-        '../build/Release/gpu_native.node'
+        '../../build/Release/gpu_native.node'
     )
 )
 

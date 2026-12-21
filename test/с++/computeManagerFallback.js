@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict')
 
-const ComputeManager = require('../js/computeManager')
-const OpenCLOption = require('../js/options/openCL')
+const ComputeManager = require('../../js/computeManager')
+const OpenCLOption = require('../../js/options/openCL')
 
 const main = async () => {
 
