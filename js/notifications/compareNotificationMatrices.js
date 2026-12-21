@@ -168,7 +168,7 @@ const reconcileNotificationComparisonWithBuffer = ({
         !Array.isArray(currentMatrix.objectIds) ||
         !ArrayBuffer.isView(currentMatrix.conditions) ||
         !Array.isArray(currentMatrix.fingerprints) ||
-        !Array.isArray(currentMatrix.more)
+        !Array.isArray(currentMatrix.eventTimes)
     ) {
         throw new TypeError('Invalid currentMatrix.')
     }
@@ -177,7 +177,7 @@ const reconcileNotificationComparisonWithBuffer = ({
         comparison.objectIds.length !== comparison.currentIndices.length ||
         currentMatrix.objectIds.length !== currentMatrix.conditions.length ||
         currentMatrix.objectIds.length !== currentMatrix.fingerprints.length ||
-        currentMatrix.objectIds.length !== currentMatrix.more.length
+        currentMatrix.objectIds.length !== currentMatrix.eventTimes.length
     ) {
         throw new TypeError('Invalid matrix dimensions.')
     }
@@ -229,11 +229,11 @@ const reconcileNotificationComparisonWithBuffer = ({
         const existing = typeBuffer?.get(objectId)
 
         const fingerprint = currentMatrix.fingerprints[currentIndex]
-        const startAt = currentMatrix.nextStartTimes[currentIndex]
+        const eventTime = currentMatrix.eventTimes[currentIndex]
 
         if (
             typeof fingerprint !== 'string' ||
-            !Number.isFinite(startAt)
+            !Number.isFinite(eventTime)
         ) {
             throw new Error(
                 `Invalid current notification data for ${objectId}.`
@@ -246,7 +246,7 @@ const reconcileNotificationComparisonWithBuffer = ({
         const unchanged = Boolean(
             existing &&
             existing.fingerprint === fingerprint &&
-            existing.startAt === startAt
+            existing.eventTime === eventTime
         )
 
         actions[i] = unchanged ? 2 : 1

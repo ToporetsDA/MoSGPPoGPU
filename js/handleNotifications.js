@@ -47,11 +47,11 @@ await handleNotifications({
 
 const notificationTypes = [
     {
-        checker: evaluateActivityStartConditionsCPU(),
-        fingerprint: createActivityStartFingerprint(),
+        checker: evaluateActivityStartConditionsCPU,
+        fingerprint: createActivityStartFingerprint,
         type: 'activityStartsSoon',
         details: {
-            delay: 60
+            maxDelayMinutes: 60
         },
         delays: {
             delay: 15,
@@ -64,10 +64,10 @@ const handleNotifications = async ({
     clients,
     state,
 
-    loadUsersByLogins,
-    loadProjectsByUserIds,
+    getUsersByLogins,
+    getProjectsByUserIds,
 
-    now,
+    now = new Date(),
     period = 5,
 
     isSocketOpen,
@@ -87,10 +87,10 @@ const handleNotifications = async ({
     ) {
         throw new TypeError('Invalid notification runtime state.')
     }
-    if (typeof loadUsersByLogins !== 'function') {
+    if (typeof getUsersByLogins !== 'function') {
         throw new TypeError('loadUsersByLogins must be a function.')
     }
-    if (typeof loadProjectsByUserIds !== 'function') {
+    if (typeof getProjectsByUserIds !== 'function') {
         throw new TypeError('loadProjectsByUserIds must be a function.')
     }
     if (typeof isSocketOpen !== 'function') {
@@ -109,29 +109,14 @@ const handleNotifications = async ({
     const onlineLogins = new Set()
 
     for (const client of clients.values()) {
-
-        if (
-            client &&
-            typeof client.login === 'string' &&
-            client.login.length > 0 &&
-            client.socket &&
-            isSocketOpen(client.socket)
-        ) {
-            onlineLogins.add(client.login)
-        }
+        onlineLogins.add(client.login)
     }
 
     // 2. Завантажуємо документи користувачів.
 
-    const onlineUsers = await loadUsersByLogins(
+    const onlineUsers = await getUsersByLogins(
         [...onlineLogins]
     )
-
-    if (!Array.isArray(onlineUsers)) {
-        throw new TypeError(
-            'loadUsersByLogins must return an array.'
-        )
-    }
 
     // Відкидаємо документи, для яких уже немає
     // активної WebSocket-сесії.
@@ -160,7 +145,7 @@ const handleNotifications = async ({
     // Це не дозволяє втратити історію буфера,
     // якщо всі користувачі з доступом тимчасово offline.
 
-    const projects = await loadProjectsByUserIds(
+    const projects = await getProjectsByUserIds(
         [...onlineChanges.currentUserIds],
         onLogin ? [] : [...state.previousProjectIds]
     )
@@ -173,18 +158,6 @@ const handleNotifications = async ({
     const currentProjectIds = new Set()
 
     for (const project of projects) {
-
-        if (!project || typeof project._id !== 'string' || project._id.length === 0) {
-            throw new TypeError(
-                'Project must have a valid _id.'
-            )
-        }
-        if (currentProjectIds.has(project._id)) {
-            throw new TypeError(
-                `Duplicate project _id: ${project._id}.`
-            )
-        }
-
         currentProjectIds.add(project._id)
     }
 
@@ -196,12 +169,19 @@ const handleNotifications = async ({
 
     const cycleResult = await runActivityNotificationCycle({
         notificationTypes,
-        projects,
+
+        trees: projects,
+        byField: 'activities',
+        searchByField: '_id',
+
         onlineUsers: onlineUsersFiltered,
         clients,
         now,
+        period,
+
         buffer: state.buffer,
         previousMatrices: state.previousMatrices,
+
         isSocketOpen,
         sendNotification,
         onLogin

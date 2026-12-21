@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 
 const { createNotificationRuntimeState } = require('../../js/notifications/createNotificationRuntimeState')
 
-const { handleNotifications } = require('../../js/notifications/handleNotifications')
+const { handleNotifications } = require('../../js/handleNotifications')
 
 const main = async () => {
 
@@ -44,16 +44,24 @@ const main = async () => {
             _id: 'user1',
             login: 'login1',
             currentSettings: {
-                notificationsDelay: 15,
-                notificationsPeriod: 5
+                notificationsDelay: [
+                    {
+                        type: 'activityStartsSoon',
+                        delay: 15
+                    }
+                ]
             }
         },
         {
             _id: 'user2',
             login: 'login2',
             currentSettings: {
-                notificationsDelay: 15,
-                notificationsPeriod: 5
+                notificationsDelay: [
+                    {
+                        type: 'activityStartsSoon',
+                        delay: 15
+                    }
+                ]
             }
         }
     ]
@@ -77,9 +85,9 @@ const main = async () => {
 
     const sentMessages = []
 
-    const loadUsersByLogins = async logins => allUsers.filter(user => logins.includes(user.login))
+    const getUsersByLogins = async logins => allUsers.filter(user => logins.includes(user.login))
 
-    const loadProjectsByUserIds = async (
+    const getProjectsByUserIds = async (
         userIds,
         previousProjectIds
     ) => {
@@ -105,9 +113,10 @@ const main = async () => {
     const options = {
         clients,
         state,
-        loadUsersByLogins,
-        loadProjectsByUserIds,
+        getUsersByLogins,
+        getProjectsByUserIds,
         now,
+        period: 5,
 
         isSocketOpen: socket => socket.readyState === 1,
         sendNotification

@@ -2,8 +2,43 @@ const assert = require('node:assert/strict')
 
 const {
     runActivityNotificationCycle
-} = require('../../js/notifications/runActivityNotificationCycle')
+} = require('../../js/runActivityNotificationCycle')
 
+const {
+    evaluateActivityStartConditionsCPU
+} = require('../../js/cpu/evaluateActivityStartConditions')
+
+const {
+    createActivityStartFingerprint
+} = require('../../js/notifications/typeSpecific/createActivityStartFingerprint')
+
+const notificationType = 'activityStartsSoon'
+
+const notificationTypes = [
+    {
+        checker: evaluateActivityStartConditionsCPU,
+        fingerprint: createActivityStartFingerprint,
+        type: notificationType,
+        details: {
+            maxDelayMinutes: 60
+        },
+        delays: {
+            delay: 15,
+            delayMax: 60
+        }
+    }
+]
+
+const getComparison = result => {
+
+    const typeResult = result.typeResults.find(
+        item => item.type === notificationType
+    )
+
+    assert.ok(typeResult)
+
+    return typeResult.comparison
+}
 
 // ========================================
 // Початкові дані
@@ -49,8 +84,12 @@ const onlineUsers = [
         login: 'login1',
 
         currentSettings: {
-            notificationsDelay: 15,
-            notificationsPeriod: 5
+            notificationsDelay: [
+                {
+                    type: notificationType,
+                    delay: 15
+                }
+            ]
         }
     }
 ]
@@ -86,11 +125,17 @@ const sendNotification = async data => {
 
 const runCycle = now => runActivityNotificationCycle({
 
-    projects,
+    notificationTypes,
+
+    trees: projects,
+    byField: 'activities',
+    searchByField: '_id',
+
     onlineUsers,
     clients,
 
     now,
+    period: 5,
 
     buffer,
     previousMatrices,
@@ -115,7 +160,7 @@ const main = async () => {
 
     assert.equal(result.activityCount, 1)
     assert.deepEqual(
-        [...result.comparison.actions],
+        [...getComparison(result).actions],
         [1]
     )
     assert.deepEqual(
@@ -142,7 +187,7 @@ const main = async () => {
     )
 
     assert.deepEqual(
-        [...result.comparison.actions],
+        [...getComparison(result).actions],
         [2]
     )
     assert.deepEqual(
@@ -165,7 +210,7 @@ const main = async () => {
     )
 
     assert.deepEqual(
-        [...result.comparison.actions],
+        [...getComparison(result).actions],
         [1]
     )
     assert.deepEqual(
@@ -192,7 +237,7 @@ const main = async () => {
     )
 
     assert.deepEqual(
-        [...result.comparison.actions],
+        [...getComparison(result).actions],
         [2]
     )
     assert.deepEqual(
@@ -215,7 +260,7 @@ const main = async () => {
     )
 
     assert.deepEqual(
-        [...result.comparison.actions],
+        [...getComparison(result).actions],
         [0]
     )
     assert.equal(

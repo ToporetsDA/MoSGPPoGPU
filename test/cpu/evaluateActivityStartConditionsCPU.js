@@ -1,7 +1,7 @@
 
 const assert = require('node:assert/strict')
 
-const { collectUniqueActivities } = require('../../js/notifications/collectUniqueActivities')
+const { collectUniqueObjects } = require('../../js/notifications/collectUniqueObjects')
 const { evaluateActivityStartConditionsCPU } = require('../../js/cpu/evaluateActivityStartConditions')
 
 const makeActivity = (overrides = {}) => ({

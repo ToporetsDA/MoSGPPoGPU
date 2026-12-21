@@ -20,7 +20,7 @@ const prepareChanges = (comparison, currentMatrix, typeBuffer) => {
         objectIds: currentObjectIds,
         conditions,
         fingerprints,
-        nextStartTimes
+        eventTimes
     } = currentMatrix
 
     const operations = []
@@ -32,10 +32,6 @@ const prepareChanges = (comparison, currentMatrix, typeBuffer) => {
         const objectId = objectIds[i]
         const action = actions[i]
         const currentIndex = currentIndices[i]
-
-        if (typeof objectId !== 'string' || objectId.length === 0 || seenIds.has(objectId)) {
-            throw new TypeError(`Invalid or duplicate objectId: ${objectId}.`)
-        }
 
         seenIds.add(objectId)
 
@@ -82,9 +78,9 @@ const prepareChanges = (comparison, currentMatrix, typeBuffer) => {
         }
 
         const fingerprint = fingerprints[currentIndex]
-        const startAt = nextStartTimes[currentIndex]
+        const eventTime = eventTimes[currentIndex]
 
-        if (typeof fingerprint !== 'string' || !Number.isFinite(startAt)) {
+        if (typeof fingerprint !== 'string' || !Number.isFinite(eventTime)) {
             throw new TypeError(
                 `Invalid notification data for object ${objectId}.`
             )
@@ -98,7 +94,7 @@ const prepareChanges = (comparison, currentMatrix, typeBuffer) => {
                 action,
                 objectId,
                 fingerprint,
-                startAt,
+                eventTime,
                 existing
             })
 
@@ -114,7 +110,7 @@ const prepareChanges = (comparison, currentMatrix, typeBuffer) => {
                     `Cannot retain missing notification: ${objectId}.`
                 )
             }
-            if (existing.fingerprint !== fingerprint || existing.startAt !== startAt) {
+            if (existing.fingerprint !== fingerprint || existing.eventTime !== eventTime) {
                 throw new Error(
                     `Retained notification data differs: ${objectId}.`
                 )
@@ -149,12 +145,6 @@ const applyNotificationMatrix = ({
     currentMatrix
 }) => {
 
-    if (!(buffer instanceof Map)) {
-        throw new TypeError('buffer must be a Map.')
-    }
-    if (typeof notificationType !== 'string' || notificationType.length === 0) {
-        throw new TypeError('Invalid notificationType.')
-    }
     if (!comparison || !currentMatrix) {
         throw new TypeError('Comparison and currentMatrix are required.')
     }
@@ -169,7 +159,7 @@ const applyNotificationMatrix = ({
         objectIds: currentObjectIds,
         conditions,
         fingerprints,
-        nextStartTimes
+        eventTimes
     } = currentMatrix
 
     if (
@@ -179,12 +169,12 @@ const applyNotificationMatrix = ({
         !Array.isArray(currentObjectIds) ||
         !ArrayBuffer.isView(conditions) ||
         !Array.isArray(fingerprints) ||
-        !Array.isArray(nextStartTimes) ||
+        !Array.isArray(eventTimes) ||
         objectIds.length !== actions.length ||
         objectIds.length !== currentIndices.length ||
         currentObjectIds.length !== conditions.length ||
         currentObjectIds.length !== fingerprints.length ||
-        currentObjectIds.length !== nextStartTimes.length
+        currentObjectIds.length !== eventTimes.length
     ) {
         throw new TypeError('Invalid notification matrix data.')
     }
@@ -230,7 +220,7 @@ const applyNotificationMatrix = ({
             const record = {
                 objectId,
                 fingerprint: operation.fingerprint,
-                startAt: operation.startAt,
+                eventTime: operation.eventTime,
                 notifiedUserIds: new Set()
             }
 

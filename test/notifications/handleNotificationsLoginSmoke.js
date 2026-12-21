@@ -6,7 +6,7 @@ const {
 
 const {
     handleNotifications
-} = require('../../js/notifications/handleNotifications')
+} = require('../../js/handleNotifications')
 
 
 const main = async () => {
@@ -32,7 +32,7 @@ const main = async () => {
         objectIds: ['loginProject.0'],
         conditions: new Uint8Array([1]),
         fingerprints: ['old-fingerprint'],
-        nextStartTimes: [
+        eventTimes: [
             new Date('2024-10-04T09:10:00').getTime()
         ]
     }
@@ -47,7 +47,7 @@ const main = async () => {
     const otherRecord = {
         objectId: 'otherProject.0',
         fingerprint: 'other-fingerprint',
-        startAt: new Date('2024-10-04T09:20:00').getTime(),
+        eventTime: new Date('2024-10-04T09:20:00').getTime(),
         notifiedUserIds: new Set(['oldUser'])
     }
 
@@ -67,8 +67,12 @@ const main = async () => {
         login: 'loginUser',
 
         currentSettings: {
-            notificationsDelay: 15,
-            notificationsPeriod: 5
+            notificationsDelay: [
+                {
+                    type: notificationType,
+                    delay: 15
+                }
+            ]
         }
     }
 
@@ -115,12 +119,12 @@ const main = async () => {
     const projectLoadCalls = []
     const sentMessages = []
 
-    const loadUsersByLogins = async logins =>
+    const getUsersByLogins = async logins =>
         logins.includes('loginUser')
             ? [user]
             : []
 
-    const loadProjectsByUserIds = async (
+    const getProjectsByUserIds = async (
         userIds,
         previousProjectIds
     ) => {
@@ -146,13 +150,15 @@ const main = async () => {
         clients,
         state,
 
-        loadUsersByLogins,
-        loadProjectsByUserIds,
+        getUsersByLogins,
+        getProjectsByUserIds,
 
         now: new Date('2024-10-04T09:00:00'),
 
         isSocketOpen: socket => socket.readyState === 1,
-        sendNotification
+        sendNotification,
+
+        onLogin: false
     }
 
     // ========================================
@@ -163,6 +169,9 @@ const main = async () => {
         ...options,
         onLogin: true
     })
+
+    // console.dir(loginResult.cycle, { depth: null })
+    // console.log('Sent messages:', sentMessages)
 
     assert.equal(loginResult.onLogin, true)
     assert.deepEqual(
@@ -243,8 +252,14 @@ const main = async () => {
     // Але фактичний запис у буфері вже відповідає
     // поточному стану, тому матриця дій містить 2.
 
+    const regularTypeResult = regularResult.cycle.typeResults.find(
+        result => result.type === notificationType
+    )
+
+    assert.ok(regularTypeResult)
+
     assert.deepEqual(
-        [...regularResult.cycle.comparison.actions],
+        [...regularTypeResult.comparison.actions],
         [2]
     )
 

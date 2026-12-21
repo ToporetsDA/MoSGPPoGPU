@@ -11,22 +11,6 @@ const dispatchNotificationMatrix = async ({
     sendNotification
 }) => {
 
-    if (!(buffer instanceof Map)) {
-        throw new TypeError('buffer must be a Map.')
-    }
-    if (!Array.isArray(onlineUsers)) {
-        throw new TypeError('onlineUsers must be an array.')
-    }
-    if (!(clients instanceof Map)) {
-        throw new TypeError('clients must be a Map.')
-    }
-    if (typeof isSocketOpen !== 'function') {
-        throw new TypeError('isSocketOpen must be a function.')
-    }
-    if (typeof sendNotification !== 'function') {
-        throw new TypeError('sendNotification must be a function.')
-    }
-
     const {
         notificationTypes,
         objectIds,
@@ -51,24 +35,6 @@ const dispatchNotificationMatrix = async ({
     const usersById = new Map()
 
     for (const user of onlineUsers) {
-
-        if (
-            !user ||
-            typeof user._id !== 'string' ||
-            user._id.length === 0 ||
-            typeof user.login !== 'string' ||
-            user.login.length === 0
-        ) {
-            throw new TypeError(
-                'Online user must have valid _id and login.'
-            )
-        }
-        if (usersById.has(user._id)) {
-            throw new TypeError(
-                `Duplicate online User._id: ${user._id}.`
-            )
-        }
-
         usersById.set(user._id, user)
     }
 
@@ -85,12 +51,6 @@ const dispatchNotificationMatrix = async ({
             !isSocketOpen(client.socket)
         ) {
             continue
-        }
-
-        if (sessionByLogin.has(client.login)) {
-            throw new Error(
-                `Multiple active sessions detected for login: ${client.login}.`
-            )
         }
 
         sessionByLogin.set(client.login, {

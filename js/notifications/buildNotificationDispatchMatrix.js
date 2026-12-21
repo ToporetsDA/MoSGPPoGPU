@@ -126,11 +126,10 @@ const buildNotificationDispatchMatrix = ({
 
             if (
                 typeof objectId !== 'string' ||
-                objectId.length === 0 ||
-                seenObjects.has(objectId)
+                objectId.length === 0
             ) {
                 throw new TypeError(
-                    `Invalid or duplicate object ID: ${objectId}.`
+                    `Invalid object ID: ${objectId}.`
                 )
             }
 

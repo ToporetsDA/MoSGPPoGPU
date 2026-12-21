@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 
 const {
     selectActivityNotificationRecipients
-} = require('../../js/notifications/selectActivityNotificationRecipients')
+} = require('../../js/cpu/selectActivityNotificationRecipients')
 
 
 const now = new Date('2024-10-04T09:00:00')
@@ -15,40 +15,47 @@ const nextStart = new Date('2024-10-04T09:15:00').getTime()
 // 1. Користувачі та їхні налаштування
 // ========================================
 
+const notificationType = 'activityStartsSoon'
+
 const onlineUsers = [
     {
         _id: 'user1',
         currentSettings: {
-            notificationsDelay: 15,
-            notificationsPeriod: 5
+            notificationsDelay: [
+                { type: notificationType, delay: 15 }
+            ]
         }
     },
     {
         _id: 'user2',
         currentSettings: {
-            notificationsDelay: 10,
-            notificationsPeriod: 5
+            notificationsDelay: [
+                { type: notificationType, delay: 10 }
+            ]
         }
     },
     {
         _id: 'user3',
         currentSettings: {
-            notificationsDelay: 20,
-            notificationsPeriod: 10
+            notificationsDelay: [
+                { type: notificationType, delay: 20 }
+            ]
         }
     },
     {
         _id: 'user4',
         currentSettings: {
-            notificationsDelay: 5,
-            notificationsPeriod: 5
+            notificationsDelay: [
+                { type: notificationType, delay: 5 }
+            ]
         }
     },
     {
         _id: 'user5',
         currentSettings: {
-            notificationsDelay: 15,
-            notificationsPeriod: 5
+            notificationsDelay: [
+                { type: notificationType, delay: 15 }
+            ]
         }
     }
 ]
@@ -160,11 +167,11 @@ const conditionResult = {
         1
     ]),
 
-    nextStartTimes: [
+    eventTimes: [
         nextStart,
         nextStart,
         nextStart,
-        nextStart,
+        new Date('2024-10-04T09:16:00').getTime(),
         nextStart
     ]
 }
@@ -173,11 +180,31 @@ const conditionResult = {
 // 4. Виклик методу
 // ========================================
 
+// console.log({
+//     period: 5,
+//     notificationType,
+//     delays: onlineUsers.map(user => ({
+//         id: user._id,
+//         settings: user.currentSettings.notificationsDelay
+//     }))
+// })
+// console.table(
+//     onlineUsers.map(user => ({
+//         userId: user._id,
+//         delay: user.currentSettings.notificationsDelay.find(
+//             setting => setting.type === notificationType
+//         )?.delay
+//     }))
+// )
+
 const result = selectActivityNotificationRecipients({
-    projects,
+    trees: projects,
+    byField: 'activities',
     onlineUsers,
     conditionResult,
-    now
+    now,
+    period: 5,
+    notificationType
 })
 
 // ========================================
@@ -198,10 +225,10 @@ assert.deepEqual(
 // root:
 // user1: 15 хвилин до початку, його вікно (10, 15].
 // user2: 15 хвилин, його вікно (5, 10].
-// user3: 15 хвилин, його вікно (10, 20].
+// user3: 15 хвилин, його вікно (15, 20] — нижня межа виключна.
 assert.deepEqual(
     result.recipientUserIds[0],
-    ['user1', 'user3']
+    ['user1']
 )
 
 // child:

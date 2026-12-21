@@ -97,7 +97,7 @@ const createDateTime = (ordinal, time) => {
     const result = new Date(`${year}-${month}-${day}T${hours}:${minutes}:00`)
 
     if (!Number.isFinite(result.getTime())) {
-        throw new TypeError('Unable to construct activity start time.')
+        throw new TypeError('Unable to construct startTime.')
     }
 
     return result
@@ -124,39 +124,11 @@ const findNextOccurrenceStart = (object, now) => {
     const startOrdinal = parseDate(object.startDate, 'startDate')
     const endOrdinal = parseDate(object.endDate, 'endDate')
 
-    if (endOrdinal < startOrdinal) {
-        throw new TypeError(
-            `endDate precedes startDate for activity ${object._id}.`
-        )
-    }
-
     let repeat = object.repeat ?? false
-
-    if (typeof repeat !== 'boolean') {
-        throw new TypeError(
-            `repeat must be boolean for activity ${object._id}.`
-        )
-    }
 
     const singleDate = startOrdinal === endOrdinal
 
-    // Час не визначено.
-    // Це допускається лише для багатоденної події без повторення.
-    if (typeof object.isTimed !== 'boolean') {
-        throw new TypeError(
-            `isTimed must be boolean for activity ${object._id}.`
-        )
-    }
-    if (object.isTimed === false) {
-
-        if (!singleDate && !repeat) {
-            return null
-        }
-
-        throw new TypeError(
-            `startTime is required for activity ${object._id}.`
-        )
-    }
+    // Час не визначено -> Це допускається лише для багатоденної події без повторення.
 
     const time = parseTime(object.startTime)
     const startDateTime = createDateTime(startOrdinal, time)
@@ -219,12 +191,6 @@ const findNextOccurrenceStart = (object, now) => {
 
     if (Array.isArray(object.days)) {
 
-        if (object.days.length === 0) {
-            throw new TypeError(
-                `days cannot be empty for activity ${object._id}.`
-            )
-        }
-
         const selectedWeekdays = new Set()
 
         for (const day of object.days) {
@@ -283,29 +249,11 @@ const evaluateActivityStartConditionsCPU = (
     details
 ) => {
 
-    const { maxDelayMinutes } = details
-
-    const now = ""; // тут потрібно визначити час
-
-    if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
-        throw new TypeError('now must be a valid Date.')
-    }
-
-    if (!Array.isArray(objects)) {
-        throw new TypeError('activities must be an array.')
-    }
-    if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
-        throw new TypeError('now must be a valid Date.')
-    }
-    if (!Number.isFinite(maxDelayMinutes) || maxDelayMinutes < 0) {
-        throw new TypeError(
-            'maxDelayMinutes must be a non-negative number.'
-        )
-    }
+    const { now, maxDelayMinutes } = details
 
     const objectIds = []
     const conditions = new Uint8Array(objects.length)
-    const nextStartTimes = new Array(objects.length).fill(null)
+    const eventTimes = new Array(objects.length).fill(null)
     const seenIds = new Set()
     const nowTime = now.getTime()
 
@@ -313,16 +261,6 @@ const evaluateActivityStartConditionsCPU = (
 
         const activity = objects[i]
 
-        if ( activity === null || typeof activity !== 'object' || Array.isArray(activity)) {
-            throw new TypeError(
-                `Invalid activity at index ${i}.`
-            )
-        }
-        if (typeof activity._id !== 'string' || activity._id.trim() === '') {
-            throw new TypeError(
-                `Activity at index ${i} has invalid _id.`
-            )
-        }
         if (seenIds.has(activity._id)) {
             throw new TypeError(
                 `Duplicate activity _id: ${activity._id}.`
@@ -338,7 +276,7 @@ const evaluateActivityStartConditionsCPU = (
         }
 
         const nextStartTime = nextStart.getTime()
-        nextStartTimes[i] = nextStartTime
+        eventTimes[i] = nextStartTime
 
         // Аналог diffTime(startDateTime, now, "minutes").
         // Не округлюємо: дробові хвилини зберігаються.
@@ -351,7 +289,7 @@ const evaluateActivityStartConditionsCPU = (
     return {
         objectIds,
         conditions,
-        more: nextStartTimes
+        eventTimes
     }
 }
 

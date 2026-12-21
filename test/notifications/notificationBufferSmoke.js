@@ -24,7 +24,7 @@ const current = {
     objectIds: ['A', 'B', 'C'],
     conditions: new Uint8Array([1, 0, 1]),
     fingerprints: ['A-v1', 'B-v1', 'C-v1'],
-    nextStartTimes: [
+    eventTimes: [
         1797845400000,
         null,
         1797849000000
@@ -111,7 +111,7 @@ const changed = {
     objectIds: ['A', 'B', 'C'],
     conditions: new Uint8Array([1, 0, 1]),
     fingerprints: ['A-v2', 'B-v1', 'C-v1'],
-    nextStartTimes: [
+    eventTimes: [
         1797849000000,
         null,
         1797849000000
@@ -138,7 +138,7 @@ assert.deepEqual(
 )
 
 assert.equal(
-    typeBuffer.get('A').startAt,
+    typeBuffer.get('A').eventTime,
     1797849000000
 )
 
@@ -152,7 +152,7 @@ const inactive = {
     objectIds: ['A', 'B', 'C'],
     conditions: new Uint8Array([0, 0, 0]),
     fingerprints: ['A-v2', 'B-v1', 'C-v1'],
-    nextStartTimes: [null, null, null]
+    eventTimes: [null, null, null]
 }
 
 comparison = compareNotificationMatrices(
@@ -207,7 +207,7 @@ assert.throws(
             objectIds: ['X'],
             conditions: new Uint8Array([1]),
             fingerprints: ['X-v1'],
-            nextStartTimes: [1797845400000]
+            eventTimes: [1797845400000]
         }
     }),
     TypeError

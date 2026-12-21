@@ -1,5 +1,5 @@
 const { collectUniqueObjects } = require('./notifications/collectUniqueObjects')
-const { selectActivityNotificationRecipients } = require('./notifications/selectActivityNotificationRecipients')
+const { selectActivityNotificationRecipients } = require('./cpu/selectActivityNotificationRecipients')
 const {
     compareNotificationMatrices,
     reconcileNotificationComparisonWithBuffer
@@ -39,13 +39,21 @@ const runActivityNotificationCycle = async ({
 
     const objects = collectUniqueObjects(trees, byField, searchByField)
 
-    for (type in notificationTypes) {
+    let bufferReport
+
+    const notificationEntries = [] // for matrix
+    const typeResults = [] // full info
+
+    for (const notificationType of notificationTypes) {
 
         // 2. Перевіряємо умови на CPU.
 
-        const conditionResult = type.checker(
+        const conditionResult = await notificationType.checker(
             objects,
-            type.details
+            {
+                ...notificationType.details,
+                now
+            }
         )
 
         // 3. Формуємо поточну матрицю та відбитки.
@@ -53,27 +61,26 @@ const runActivityNotificationCycle = async ({
         const currentMatrix = {
             objectIds: conditionResult.objectIds,
             conditions: conditionResult.conditions,
-            more: conditionResult.more,
+            eventTimes: conditionResult.eventTimes,
 
             fingerprints: objects.map((object, index) =>
-                type.fingerprint(
+                notificationType.fingerprint(
                     object,
-                    conditionResult.more[index]
+                    conditionResult.eventTimes[index]
                 )
             )
         }
 
         // 4. Визначаємо потенційних отримувачів.
 
-        const delays = type.delays
-
         const recipientSelection = selectActivityNotificationRecipients({
             trees,
+            byField,
             onlineUsers,
             conditionResult,
             now,
-            delays,
-            period
+            period,
+            notificationType: notificationType.type
         })
 
         // 5. Порівнюємо поточний стан.
@@ -99,7 +106,7 @@ const runActivityNotificationCycle = async ({
         }
         else {
 
-            const previousMatrix = previousMatrices.get(type.type) ?? null
+            const previousMatrix = previousMatrices.get(notificationType.type) ?? null
 
             comparison = compareNotificationMatrices(
                 previousMatrix,
@@ -112,57 +119,70 @@ const runActivityNotificationCycle = async ({
         comparison = reconcileNotificationComparisonWithBuffer({
             comparison,
             currentMatrix,
-            typeBuffer: buffer.get(type.type)
+            typeBuffer: buffer.get(notificationType.type)
         })
 
         // 7. Оновлюємо буфер.
+        // ! додавати а не заміняти !
 
-        const bufferReport = applyNotificationMatrix({
+        bufferReport = applyNotificationMatrix({
             buffer,
-            notificationType: type.type,
+            notificationType: notificationType.type,
             comparison,
             currentMatrix
         })
 
-        // 8. Формуємо тривимірну матрицю розсилки.
-
-        const dispatchMatrix = buildNotificationDispatchMatrix({
-            notificationEntries: [{
-                type: type.type,
-                comparison,
-                recipientSelection
-            }],
-            buffer
+        // Накопичуємо запис для загальної матриці доставки.
+        notificationEntries.push({
+            type: notificationType.type,
+            comparison,
+            recipientSelection
         })
 
-        // !!! 9. Виконуємо доставку.
-
-        const deliveryReport = await dispatchNotificationMatrix({
-            dispatchMatrix,
-            buffer,
-            onlineUsers,
-            clients,
-            isSocketOpen,
-            sendNotification
+        // Зберігаємо результати поточного типу.
+        typeResults.push({
+            type: notificationType.type,
+            conditionResult,
+            currentMatrix,
+            recipientSelection,
+            comparison,
+            bufferReport
         })
-
     }
 
-    // 10. Зберігаємо поточний стан після завершення циклу.
+    // 8. Будуємо єдину тривимірну матрицю.
+
+    const dispatchMatrix = buildNotificationDispatchMatrix({
+        notificationEntries,
+        buffer
+    })
+
+    // 9. Один виклик доставки для всіх типів.
+
+    const deliveryReport = await dispatchNotificationMatrix({
+        dispatchMatrix,
+        buffer,
+        onlineUsers,
+        clients,
+        isSocketOpen,
+        sendNotification
+    })
+
+    // 10. Зберігаємо матриці після завершення циклу.
 
     if (!onLogin) {
-        previousMatrices.set(
-            NOTIFICATION_TYPE,
-            currentMatrix
-        )
+
+        for (const result of typeResults) {
+            previousMatrices.set(
+                result.type,
+                result.currentMatrix
+            )
+        }
     }
 
     return {
         activityCount: objects.length,
-        conditionResult,
-        recipientSelection,
-        comparison,
-        bufferReport,
+        typeResults,
         dispatchMatrix,
         deliveryReport,
         onLogin
