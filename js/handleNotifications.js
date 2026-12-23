@@ -1,7 +1,7 @@
 const { compareOnlineUserSnapshot } = require('./notifications/compareOnlineUserSnapshot')
 const { runActivityNotificationCycle } = require('./runActivityNotificationCycle')
 
-const { evaluateActivityStartConditionsCPU } = require('./cpu/evaluateActivityStartConditions')
+const { evaluateActivityStartConditionsCPU } = require('./notifications/typeSpecific/evaluateActivityStartConditions')
 
 const { createActivityStartFingerprint } = require('./notifications/typeSpecific/createActivityStartFingerprint')
 
@@ -99,7 +99,6 @@ const handleNotifications = async ({
     if (typeof sendNotification !== 'function') {
         throw new TypeError('sendNotification must be a function.')
     }
-    
     if (typeof onLogin !== 'boolean') {
         throw new TypeError('onLogin must be a boolean.')
     }
@@ -107,7 +106,6 @@ const handleNotifications = async ({
     // 1. Отримуємо логіни користувачів з активними сокетами.
 
     const onlineLogins = new Set()
-
     for (const client of clients.values()) {
         onlineLogins.add(client.login)
     }

@@ -118,6 +118,104 @@ Value TestPrepareInput(const CallbackInfo& info) {
         return result;
     }
 
+    const PreparedArray& preparedArray = prepared.arrays.front();
+
+    // Повертаємо інформацію про всі підготовлені масиви.
+    Array preparedArrays = Array::New(env, prepared.arrays.size());
+
+    for (size_t i = 0; i < prepared.arrays.size(); ++i) {
+
+        const PreparedArray& source = prepared.arrays[i];
+
+        Object item = Object::New(env);
+
+        item.Set("name", String::New(env, source.name));
+        item.Set(
+            "byteLength",
+            Number::New(env, static_cast<double>(source.valueBytes.size()))
+        );
+
+        string typeName;
+
+        switch (source.valueType) {
+            case GpuValueType::Int32:
+                typeName = "int32";
+                break;
+            // case GpuValueType::Int64:
+            //     typeName = "int64";
+            //     break;
+            // case GpuValueType::Float32:
+            //     typeName = "float32";
+            //     break;
+            // case GpuValueType::Float64:
+            //     typeName = "float64";
+            //     break;
+            case GpuValueType::Boolean:
+                typeName = "boolean";
+                break;
+            case GpuValueType::String:
+                typeName = "string";
+                break;
+            default: {
+                Error::New(
+                    env,
+                    "Unsupported prepared array value type."
+                ).ThrowAsJavaScriptException();
+
+                return env.Null();
+            }
+        }
+
+        item.Set("valueType", String::New(env, typeName));
+
+        // Повертаємо бінарне представлення для діагностичних тестів.
+        Uint8Array bytes = Uint8Array::New(
+            env,
+            source.valueBytes.size()
+        );
+
+        if (!source.valueBytes.empty()) {
+            memcpy(
+                bytes.Data(),
+                source.valueBytes.data(),
+                source.valueBytes.size()
+            );
+        }
+
+        item.Set("bytes", bytes);
+
+        // Для рядків додатково повертаємо таблицю зміщень.
+        if (source.valueType == GpuValueType::String) {
+
+            Array offsets = Array::New(
+                env,
+                source.stringOffsets.size()
+            );
+
+            for (size_t j = 0; j < source.stringOffsets.size(); ++j) {
+                offsets.Set(
+                    static_cast<uint32_t>(j),
+                    Number::New(
+                        env,
+                        static_cast<double>(source.stringOffsets[j])
+                    )
+                );
+            }
+
+            item.Set("stringOffsets", offsets);
+        }
+
+        preparedArrays.Set(static_cast<uint32_t>(i), item);
+    }
+
+    result.Set("arrays", preparedArrays);
+
+    // Повертаємо назву обчислювальної операції.
+    result.Set(
+        "operation",
+        String::New(env, prepared.operation)
+    );
+
     // Повертаємо характеристики підготовлених даних.
     result.Set(
         "elementCount",
@@ -130,18 +228,27 @@ Value TestPrepareInput(const CallbackInfo& info) {
         "byteLength",
         Number::New(
             env,
-            static_cast<double>(prepared.valueBytes.size())
+            static_cast<double>(preparedArray.valueBytes.size())
         )
     );
 
+    if (prepared.arrays.empty()) {
+        Error::New(
+            env,
+            "No prepared arrays found."
+        ).ThrowAsJavaScriptException();
+
+        return env.Null();
+    }
+
     // Діагностично декодуємо підготовлені значення.
-    switch (prepared.valueType) {
+    switch (preparedArray.valueType) {
         // Int32: чотири байти на елемент.
         case GpuValueType::Int32: {
 
             const size_t expectedBytes = prepared.elementCount * sizeof(int32_t);
 
-            if (prepared.valueBytes.size() != expectedBytes) {
+            if (preparedArray.valueBytes.size() != expectedBytes) {
                 Error::New(
                     env,
                     "Invalid Int32 data size."
@@ -154,11 +261,11 @@ Value TestPrepareInput(const CallbackInfo& info) {
                 prepared.elementCount
             );
 
-            if (!prepared.valueBytes.empty()) {
+            if (!preparedArray.valueBytes.empty()) {
                 memcpy(
                     values.Data(),
-                    prepared.valueBytes.data(),
-                    prepared.valueBytes.size()
+                    preparedArray.valueBytes.data(),
+                    preparedArray.valueBytes.size()
                 );
             }
 
@@ -170,7 +277,7 @@ Value TestPrepareInput(const CallbackInfo& info) {
         // Boolean: один байт на елемент.
         case GpuValueType::Boolean: {
 
-            if (prepared.valueBytes.size() != prepared.elementCount) {
+            if (preparedArray.valueBytes.size() != prepared.elementCount) {
                 Error::New(
                     env,
                     "Invalid Boolean data size."
@@ -185,7 +292,7 @@ Value TestPrepareInput(const CallbackInfo& info) {
 
             for (size_t i = 0; i < prepared.elementCount; ++i) {
 
-                const uint8_t value = prepared.valueBytes[i];
+                const uint8_t value = preparedArray.valueBytes[i];
 
                 if (value > 1) {
                     Error::New(
@@ -209,7 +316,7 @@ Value TestPrepareInput(const CallbackInfo& info) {
         // String: UTF-8 байти та таблиця зміщень.
         case GpuValueType::String: {
 
-            if (prepared.stringOffsets.size() != prepared.elementCount + 1) {
+            if (preparedArray.stringOffsets.size() != prepared.elementCount + 1) {
                 Error::New(
                     env,
                     "Invalid string offsets count."
@@ -218,9 +325,9 @@ Value TestPrepareInput(const CallbackInfo& info) {
             }
 
             if (
-                prepared.stringOffsets.empty() ||
-                prepared.stringOffsets.front() != 0 ||
-                prepared.stringOffsets.back() != prepared.valueBytes.size()
+                preparedArray.stringOffsets.empty() ||
+                preparedArray.stringOffsets.front() != 0 ||
+                preparedArray.stringOffsets.back() != preparedArray.valueBytes.size()
             ) {
                 Error::New(
                     env,
@@ -235,16 +342,16 @@ Value TestPrepareInput(const CallbackInfo& info) {
             );
             Array offsets = Array::New(
                 env,
-                prepared.stringOffsets.size()
+                preparedArray.stringOffsets.size()
             );
 
             // Відновлюємо кожний рядок за його межами.
             for (size_t i = 0; i < prepared.elementCount; ++i) {
 
-                const size_t start = prepared.stringOffsets[i];
-                const size_t end = prepared.stringOffsets[i + 1];
+                const size_t start = preparedArray.stringOffsets[i];
+                const size_t end = preparedArray.stringOffsets[i + 1];
 
-                if (start > end || end > prepared.valueBytes.size()) {
+                if (start > end || end > preparedArray.valueBytes.size()) {
                     Error::New(
                         env,
                         "Invalid string offset."
@@ -256,7 +363,7 @@ Value TestPrepareInput(const CallbackInfo& info) {
                 if (end > start) {
                     decoded.assign(
                         reinterpret_cast<const char*>(
-                            prepared.valueBytes.data() + start
+                            preparedArray.valueBytes.data() + start
                         ),
                         end - start
                     );
@@ -268,12 +375,12 @@ Value TestPrepareInput(const CallbackInfo& info) {
             }
 
             // Повертаємо зміщення для перевірки в тестах.
-            for (size_t i = 0; i < prepared.stringOffsets.size(); ++i) {
+            for (size_t i = 0; i < preparedArray.stringOffsets.size(); ++i) {
                 offsets.Set(
                     static_cast<uint32_t>(i),
                     Number::New(
                         env,
-                        static_cast<double>(prepared.stringOffsets[i])
+                        static_cast<double>(preparedArray.stringOffsets[i])
                     )
                 );
             }

@@ -1,5 +1,5 @@
 const { collectUniqueObjects } = require('./notifications/collectUniqueObjects')
-const { selectActivityNotificationRecipients } = require('./cpu/selectActivityNotificationRecipients')
+const { selectActivityNotificationRecipients } = require('./notifications/typeSpecific/selectActivityNotificationRecipients')
 const {
     compareNotificationMatrices,
     reconcileNotificationComparisonWithBuffer
@@ -47,6 +47,7 @@ const runActivityNotificationCycle = async ({
     for (const notificationType of notificationTypes) {
 
         // 2. Перевіряємо умови на CPU.
+        // це перша дія, яка передається на GPU
 
         const conditionResult = await notificationType.checker(
             objects,
@@ -57,6 +58,7 @@ const runActivityNotificationCycle = async ({
         )
 
         // 3. Формуємо поточну матрицю та відбитки.
+        // це результати першої GPU операції
 
         const currentMatrix = {
             objectIds: conditionResult.objectIds,
@@ -72,6 +74,7 @@ const runActivityNotificationCycle = async ({
         }
 
         // 4. Визначаємо потенційних отримувачів.
+        // це друга GPU операція
 
         const recipientSelection = selectActivityNotificationRecipients({
             trees,
@@ -123,7 +126,6 @@ const runActivityNotificationCycle = async ({
         })
 
         // 7. Оновлюємо буфер.
-        // ! додавати а не заміняти !
 
         bufferReport = applyNotificationMatrix({
             buffer,

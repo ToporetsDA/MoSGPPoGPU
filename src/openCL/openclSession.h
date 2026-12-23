@@ -37,17 +37,18 @@ public:
         BufferACreationFailed = 300,
         BufferBCreationFailed = 301,
         BufferResultCreationFailed = 302,
+        BufferCreationFailed = 303,
         // Передавання вхідних даних.
         BufferAWriteFailed = 400,
         BufferBWriteFailed = 401,
+        BufferWriteFailed = 402,
         // Передавання аргументів ядру.
         KernelArgument0Failed = 410,
-        KernelArgument1Failed = 411,
-        KernelArgument2Failed = 412,
-        KernelArgument3Failed = 413,
+        KernelArgumentsFailed = 411,
         // Виконання.
         KernelEnqueueFailed = 500,
         ResultReadFailed = 501,
+        BufferReadFailed = 502,
         // Стан сесії.
         SessionNotInitialized = 600,
         ExecutionSlotUnavailable = 601,
@@ -79,6 +80,15 @@ public:
 
 private:
 
+    // невласницький покажчик
+    struct KernelArgument {
+
+        size_t size = 0;
+
+        // Адреса значення, яке потрібно передати OpenCL.
+        const void* value = nullptr;
+    };
+
     // Пошук доступного GPU.
     int FindGPU(string& error);
 
@@ -88,10 +98,46 @@ private:
         string& error
     );
 
-    // Перевірка та за потреби збільшення буферів.
-    int EnsureBuffers(
+    // Отримання ядра OpenCL за назвою.
+    // Якщо ядро ще не створене для цього слота,
+    // воно створюється та зберігається.
+    cl_kernel GetKernel(
         ExecutionSlot& slot,
-        size_t count,
+        const string& kernelName,
+        string& error
+    );
+
+    // Передавання набору аргументів OpenCL-ядру.
+    int SetKernelArguments(
+        cl_kernel kernel,
+        const vector<KernelArgument>& arguments,
+        string& error
+    );
+
+    // Перевірка та за потреби створення або збільшення буфера.
+    int EnsureBuffer(
+        ExecutionSlot& slot,
+        size_t index,
+        size_t requiredBytes,
+        cl_mem_flags flags,
+        string& error
+    );
+
+    // Передавання даних із CPU у буфер GPU.
+    int WriteBuffer(
+        ExecutionSlot& slot,
+        size_t index,
+        size_t bytes,
+        const void* data,
+        string& error
+    );
+
+    // Отримання даних із буфера GPU.
+    int ReadBuffer(
+        ExecutionSlot& slot,
+        size_t index,
+        size_t bytes,
+        void* data,
         string& error
     );
 
@@ -121,4 +167,6 @@ private:
     condition_variable slotsAvailable_;
 
     bool initialized_ = false;
+
+    
 };

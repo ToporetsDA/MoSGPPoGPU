@@ -1,24 +1,24 @@
 
 const createActivityStartFingerprint = (
-    activity,
+    object,
     nextStartTime
 ) => {
 
-    const repeat = activity.repeat ?? false
+    const repeat = object.repeat ?? false
 
     let days = null
 
     if (repeat) {
-        days = Array.isArray(activity.days)
-            ? [...new Set(activity.days)].sort()
-            : activity.days
+        days = Array.isArray(object.days)
+            ? [...new Set(object.days)].sort()
+            : object.days
     }
 
     return JSON.stringify({
-        startDate: activity.startDate,
-        endDate: activity.endDate,
-        startTime: activity.isTimed ? activity.startTime : null,
-        isTimed: activity.isTimed,
+        startDate: object.startDate,
+        endDate: object.endDate,
+        startTime: object.isTimed ? object.startTime : null,
+        isTimed: object.isTimed,
         repeat,
         days,
         nextStartTime

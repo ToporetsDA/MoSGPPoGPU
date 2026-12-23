@@ -2,7 +2,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 
 const native = require(
-    path.resolve(__dirname, '../build/Release/gpu_native.node')
+    path.resolve(__dirname, '../../build/Release/gpu_native.node')
 )
 
 // Універсальна перевірка відновлення.
@@ -40,7 +40,6 @@ const testRestoreError = (name, task, result, expectedStatus) => {
 
     console.log(`${name} rejected correctly.`)
 }
-
 
 // =========================================
 // VAL

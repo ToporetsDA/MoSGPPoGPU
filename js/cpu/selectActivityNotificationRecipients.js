@@ -1,24 +1,21 @@
 
 const MINUTE_MS = 60_000
 
-// Перевірка звичайного об'єкта.
-const isRecord = value => (value !== null && typeof value === 'object' && !Array.isArray(value))
-
 // Отримання дозволених User._id з userList.
-const getAccessibleUserIds = (userList, sourceName) => {
+const getAccessibleUserIds = (userList) => {
 
     const result = new Set()
 
     for (let i = 0; i < userList.length; i++) {
-
         const entry = userList[i]
-
-        // Згідно з наявною логікою getAccess(),
-        // відсутній або некоректний рівень доступу означає -1.
         if (entry.access >= 0) {
             result.add(entry.id)
         }
     }
+
+    // GPU
+    // (1) less than (array < value) (userLIst < 0)
+    // (2) invert (array) ( (1) ) = result
 
     return result
 }
@@ -72,6 +69,9 @@ const intersectAccess = (parentIds, currentIds) => {
         }
     }
 
+    // GPU
+    // and (array and array (поелементно)) (parentIds and currentIds) = result
+
     return result
 }
 
@@ -88,9 +88,6 @@ const selectActivityNotificationRecipients = ({
 
     if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
         throw new TypeError('now must be a valid Date.')
-    }
-    if (!isRecord(conditionResult)) {
-        throw new TypeError('Invalid conditionResult.')
     }
 
     const {
@@ -124,14 +121,6 @@ const selectActivityNotificationRecipients = ({
                 `Invalid condition value at index ${i}.`
             )
         }
-        if (
-            eventTimes[i] !== null &&
-            !Number.isFinite(eventTimes[i])
-        ) {
-            throw new TypeError(
-                `Invalid eventTimes at index ${i}.`
-            )
-        }
 
         objectIndex.set(objectId, i)
     }
@@ -151,13 +140,12 @@ const selectActivityNotificationRecipients = ({
 
     for (let p = 0; p < trees.length; p++) {
 
-        const projects = trees[p]
-        if (projects.deleted === true) {
+        const project = trees[p]
+        if (project.deleted === true) {
             continue
         }
 
-        const roots = projects[byField] 
-
+        const roots = project[byField] 
         if (roots === undefined || roots === null || roots == []) {
             continue
         }
@@ -165,9 +153,9 @@ const selectActivityNotificationRecipients = ({
         // Доступ до проєкту є обов'язковою
         // передумовою доступу до всіх його активностей.
 
-        const projectUserIds = getAccessibleUserIds(
-            projects.userList,
-            `project ${projects._id}.userList`
+        const rootUserIds = getAccessibleUserIds( // GPU is used in here
+            project.userList,
+            `project ${project._id}.userList`
         )
 
         const stack = []
@@ -177,7 +165,7 @@ const selectActivityNotificationRecipients = ({
         for (let i = roots.length - 1; i >= 0; i--) {
             stack.push({
                 activity: roots[i],
-                parentUserIds: projectUserIds
+                parentUserIds: rootUserIds // ERROR: activities can have nested activities! Whole chain required
             })
         }
 
@@ -200,54 +188,53 @@ const selectActivityNotificationRecipients = ({
 
             if (activity.deleted !== true) {
 
-                const ownUserIds = getAccessibleUserIds(
+                const ownUserIds = getAccessibleUserIds( // GPU is used in here
                     activity.userList,
                     `activity ${activityId}.userList`
                 )
 
-                effectiveUserIds = intersectAccess(
+                effectiveUserIds = intersectAccess( // GPU is used in here
                     parentUserIds,
                     ownUserIds
                 )
+
             }
 
             // 5. Перевіряємо результат умови.
 
             const index = objectIndex.get(activityId)
 
-            if (index === undefined) {
-                throw new Error(
-                    `Missing condition result for activity ${activityId}.`
-                )
-            }
-
             if (conditions[index] === 1) {
 
                 const nextStartTime = eventTimes[index]
 
-                if (nextStartTime === null) {
-                    throw new Error(
-                        `Missing nextStartTime for activity ${activityId}.`
-                    )
-                }
-
                 const diffMinutes = (nextStartTime - nowTime) / MINUTE_MS
 
-                // 6. Застосовуємо персональні налаштування.
+                // GPU
+                // (1) reduce (array - val) ( nextStartTime - nowTime ) = diff
+                // (2) divide (array - val) ( diff / MINUTE_MS ) = diffMinutes
 
+                // 6. Застосовуємо персональні налаштування.
                 if (diffMinutes >= 0) {
+                    // (3) less than (array - value) ( diffMinutes < 0 )
+                    // (4) -> !(3)
 
                     for (const userId of effectiveUserIds) {
 
                         const user = onlineUsersById.get(userId)
-
                         if (!user) {
                             continue
                         }
+                        // (5) has (array has value) (onlineUsersById has userId)
 
                         const shouldNotify =
                             diffMinutes > user.delay - period &&
                             diffMinutes <= user.delay
+                        // (6) reduce (array - val) (effectiveUserIds[].delay - val)
+                        // (7) bigger than (array > array (поелементно)) (diffMinutes > (6) )
+                        // (8) bigger than (array > array (поелементно)) (diffMinutes > effectiveUserIds[].delay)
+                        // (9) invert (array) ( (8) )
+                        // (9) and (array and array (поелементно)) ( (7) and (9) ) = shouldNotify[]
 
                         if (shouldNotify) {
                             recipientUserIds[index].push(userId)
@@ -286,7 +273,7 @@ const selectActivityNotificationRecipients = ({
 
     return {
         objectIds: [...objectIds],
-        recipientUserIds
+        recipientUserIds // тепер тут буде масив не тільки тих кому треба, а всіх з [0 - не треба, 1 - треба]
     }
 }
 

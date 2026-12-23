@@ -3,17 +3,27 @@
 #include <CL/cl.h>
 
 #include <cstddef>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+using namespace std;
+
+struct ExecutionBuffer {
+    cl_mem memory = nullptr;
+    size_t capacityBytes = 0;
+    cl_mem_flags flags = 0;
+};
 
 struct ExecutionSlot {
 
     cl_command_queue queue = nullptr;
-    cl_kernel kernel = nullptr;
 
-    cl_mem bufferA = nullptr;
-    cl_mem bufferB = nullptr;
-    cl_mem bufferResult = nullptr;
+    // Ключ — назва ядра в OpenCL-програмі.
+    unordered_map<string, cl_kernel> kernels;
 
-    size_t capacityElements = 0;
+    // Буфери даних, які використовуються ядрами цього слота.
+    vector<ExecutionBuffer> buffers;
 
     bool busy = false;
 };

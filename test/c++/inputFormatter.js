@@ -10,6 +10,7 @@ const native = require(
 )
 
 // Тест 1. Коректний int32.
+
 const validTask = {
     operation: 'sum',
     structure: 'val',
@@ -22,6 +23,7 @@ const validTask = {
 const validResult = native.testPrepareInput(validTask)
 
 assert.equal(validResult.status, 0)
+assert.equal(validResult.operation, validTask.operation)
 assert.equal(validResult.elementCount, 4)
 assert.equal(validResult.byteLength, 16)
 assert.deepEqual(
@@ -31,6 +33,7 @@ assert.deepEqual(
 console.log('Valid int32 formatting successful.')
 
 // Тест 2. Порожній масив.
+
 const emptyResult = native.testPrepareInput({
     operation: 'sum',
     structure: 'val',
@@ -111,6 +114,7 @@ const arrayTask = {
 const arrayResult = native.testPrepareInput(arrayTask)
 
 assert.strictEqual(arrayResult.status, 0)
+assert.equal(arrayResult.operation, arrayTask.operation)
 assert.strictEqual(arrayResult.elementCount, 3)
 assert.deepStrictEqual(
     Array.from(arrayResult.values),
@@ -155,15 +159,16 @@ const treeTask = {
             activities: []
         }
     ]
-};
+}
 
-const treeResult = native.testPrepareInput(treeTask);
-assert.strictEqual(treeResult.status, 0);
-assert.strictEqual(treeResult.elementCount, 5);
+const treeResult = native.testPrepareInput(treeTask)
+assert.strictEqual(treeResult.status, 0)
+assert.equal(treeResult.operation, treeTask.operation)
+assert.strictEqual(treeResult.elementCount, 5)
 assert.deepStrictEqual(
     Array.from(treeResult.values),
     [1, 11, 110, 10, 2]
-);
+)
 assert.deepStrictEqual(
     Array.from(treeResult.positions, position => ({
         rootIndex: position.rootIndex,
@@ -177,13 +182,122 @@ assert.deepStrictEqual(
         { rootIndex: 0, parentIndex: 0, childIndex: 1 },
         { rootIndex: 1, parentIndex: -1, childIndex: -1 }
     ]
-);
+)
 
-assert.strictEqual(treeResult.backTrace, true);
+assert.strictEqual(treeResult.backTrace, true)
 
-console.log('Tree formatting test passed.');
+console.log('Tree formatting test passed.')
 
-// Тест 7. Boolean.
+// Тест 7. Tree із декількома полями різних типів.
+
+const multiFieldTreeTask = {
+    operation: 'filterActivities',
+    structure: 'tree',
+    details: {
+        nodeType: 'any',
+        fields: ['value', 'enabled', 'name'],
+        childrenField: 'activities',
+        backTrace: true
+    },
+    input: [
+        {
+            value: 1,
+            enabled: true,
+            name: 'p1',
+            activities: [
+                {
+                    value: 11,
+                    enabled: false,
+                    name: 'a',
+                    activities: [
+                        {
+                            value: 110,
+                            enabled: true,
+                            name: '',
+                            activities: []
+                        }
+                    ]
+                },
+                {
+                    value: 10,
+                    enabled: false,
+                    name: 'b',
+                    activities: []
+                }
+            ]
+        },
+        {
+            value: 2,
+            enabled: true,
+            name: 'p2',
+            activities: []
+        }
+    ]
+}
+
+const multiFieldTreeResult = native.testPrepareInput(multiFieldTreeTask)
+
+assert.equal(multiFieldTreeResult.status, 0)
+assert.equal(multiFieldTreeResult.operation, multiFieldTreeTask.operation)
+assert.equal(multiFieldTreeResult.elementCount, 5)
+
+assert.deepEqual(
+    Array.from(multiFieldTreeResult.arrays, array => ({
+        name: array.name,
+        valueType: array.valueType,
+        byteLength: array.byteLength
+    })),
+    [
+        { name: 'value', valueType: 'int32', byteLength: 20 },
+        { name: 'enabled', valueType: 'boolean', byteLength: 5 },
+        { name: 'name', valueType: 'string', byteLength: 6 }
+    ]
+)
+
+// Перевіряємо значення першого масиву.
+assert.deepEqual(
+    Array.from(multiFieldTreeResult.values),
+    [1, 11, 110, 10, 2]
+)
+
+// Перевіряємо Boolean.
+assert.deepEqual(
+    Array.from(multiFieldTreeResult.arrays[1].bytes),
+    [1, 0, 1, 0, 1]
+)
+
+// Перевіряємо String.
+assert.deepEqual(
+    Array.from(multiFieldTreeResult.arrays[2].bytes),
+    Array.from(Buffer.from('p1abp2', 'utf8'))
+)
+
+assert.deepEqual(
+    Array.from(multiFieldTreeResult.arrays[2].stringOffsets),
+    [0, 2, 3, 3, 4, 6]
+)
+
+// Перевіряємо, що DFS-позиції не змінилися.
+assert.deepEqual(
+    Array.from(multiFieldTreeResult.positions, position => ({
+        rootIndex: position.rootIndex,
+        parentIndex: position.parentIndex,
+        childIndex: position.childIndex
+    })),
+    [
+        { rootIndex: 0, parentIndex: -1, childIndex: -1 },
+        { rootIndex: 0, parentIndex: 0, childIndex: 0 },
+        { rootIndex: 0, parentIndex: 1, childIndex: 0 },
+        { rootIndex: 0, parentIndex: 0, childIndex: 1 },
+        { rootIndex: 1, parentIndex: -1, childIndex: -1 }
+    ]
+)
+
+assert.equal(multiFieldTreeResult.backTrace, true)
+
+console.log('Multiple fields tree formatting successful.')
+
+// Тест 8. Boolean.
 const booleanResult = native.testPrepareInput({
     operation: 'test',
     structure: 'val',
@@ -205,7 +319,7 @@ assert.deepEqual(
 
 console.log('Boolean formatting successful.')
 
-// Тест 8. String.
+// Тест 9. String.
 
 const stringResult = native.testPrepareInput({
     operation: 'test',
@@ -233,7 +347,7 @@ assert.deepEqual(
 
 console.log('String formatting successful.')
 
-// Тест 9. Порожній масив String.
+// Тест 10. Порожній масив String.
 
 const emptyStringResult = native.testPrepareInput({
     operation: 'test',
@@ -256,7 +370,7 @@ assert.deepEqual(
 
 console.log('Empty string array formatting successful.')
 
-// Тест 10. Array із Boolean.
+// Тест 11. Array із Boolean.
 
 const booleanArrayResult = native.testPrepareInput({
     operation: 'test',
@@ -284,7 +398,7 @@ assert.deepEqual(
 
 console.log('Boolean array formatting successful.')
 
-// Тест 11. Array із String.
+// Тест 12. Array із String.
 
 const stringArrayResult = native.testPrepareInput({
     operation: 'test',
@@ -317,7 +431,7 @@ assert.deepEqual(
 
 console.log('String array formatting successful.')
 
-// Тест 12. Змішані типи в comparisonField.
+// Тест 13. Змішані типи в comparisonField.
 const mixedArrayResult = native.testPrepareInput({
     operation: 'test',
     structure: 'array',
@@ -335,7 +449,64 @@ assert.equal(mixedArrayResult.status, 105)
 
 console.log('Mixed array value types rejected.')
 
-// Тест 13. Tree із Boolean.
+// Тест 14. Array із декількома полями різних типів.
+
+const multiFieldTask = {
+    operation: 'filterRecipients',
+    structure: 'array',
+    details: {
+        nodeType: 'any',
+        fields: ['age', 'enabled', 'id']
+    },
+    input: [
+        { age: 25, enabled: true, id: 'u1' },
+        { age: 30, enabled: false, id: 'u2' },
+        { age: 19, enabled: true, id: 'u3' }
+    ]
+}
+
+const multiFieldResult = native.testPrepareInput(multiFieldTask)
+
+assert.equal(multiFieldResult.status, 0)
+assert.equal(multiFieldResult.operation, multiFieldTask.operation)
+assert.equal(multiFieldResult.elementCount, 3)
+
+assert.deepEqual(
+    Array.from(multiFieldResult.arrays, array => ({
+        name: array.name,
+        valueType: array.valueType,
+        byteLength: array.byteLength
+    })),
+    [
+        { name: 'age', valueType: 'int32', byteLength: 12 },
+        { name: 'enabled', valueType: 'boolean', byteLength: 3 },
+        { name: 'id', valueType: 'string', byteLength: 6 }
+    ]
+)
+
+assert.deepEqual(
+    Array.from(multiFieldResult.arrays[0].bytes),
+    Array.from(new Uint8Array(new Int32Array([25, 30, 19]).buffer))
+)
+
+assert.deepEqual(
+    Array.from(multiFieldResult.arrays[1].bytes),
+    [1, 0, 1]
+)
+
+assert.deepEqual(
+    Array.from(multiFieldResult.arrays[2].bytes),
+    Array.from(Buffer.from('u1u2u3', 'utf8'))
+)
+
+assert.deepEqual(
+    Array.from(multiFieldResult.arrays[2].stringOffsets),
+    [0, 2, 4, 6]
+)
+
+console.log('Multiple fields formatting successful.')
+
+// Тест 15. Tree із Boolean.
 
 const booleanTreeResult = native.testPrepareInput({
     operation: 'test',
@@ -398,7 +569,7 @@ assert.deepEqual(
 
 console.log('Boolean tree formatting successful.')
 
-// Тест 14. Tree із String.
+// Тест 16. Tree із String.
 
 const stringTreeResult = native.testPrepareInput({
     operation: 'test',

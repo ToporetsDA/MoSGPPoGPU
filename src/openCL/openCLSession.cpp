@@ -128,21 +128,98 @@ int OpenCLSession::CreateExecutionSlot(
         return CommandQueueCreationFailed;
     }
 
-    // Окремий об'єкт ядра для цього слота.
-    slot.kernel = clCreateKernel(
+    // // Окремий об'єкт ядра для цього слота.
+    // slot.kernel = clCreateKernel(
+    //     program_,
+    //     "add_arrays",
+    //     &status
+    // );
+
+    // if (status != CL_SUCCESS || slot.kernel == nullptr) {
+
+    //     SetOpenCLError(
+    //         error,
+    //         "Failed to create OpenCL kernel.",
+    //         status
+    //     );
+    //     return KernelCreationFailed;
+    // }
+
+    return Success;
+}
+
+// Отримання ядра OpenCL за назвою.
+cl_kernel OpenCLSession::GetKernel(
+    ExecutionSlot& slot,
+    const string& kernelName,
+    string& error
+) {
+
+    // Перевіряємо, чи ядро вже створене.
+    const auto existing = slot.kernels.find(kernelName);
+    if (existing != slot.kernels.end()) {
+        return existing->second;
+    }
+
+    // Створюємо нове ядро.
+    cl_int status = CL_SUCCESS;
+
+    cl_kernel kernel = clCreateKernel(
         program_,
-        "add_arrays",
+        kernelName.c_str(),
         &status
     );
 
-    if (status != CL_SUCCESS || slot.kernel == nullptr) {
+    if (status != CL_SUCCESS || kernel == nullptr) {
 
         SetOpenCLError(
             error,
-            "Failed to create OpenCL kernel.",
+            "Failed to create OpenCL kernel '" + kernelName + "'.",
             status
         );
-        return KernelCreationFailed;
+
+        return nullptr;
+    }
+
+    // Зберігаємо ядро для повторного використання.
+    slot.kernels.emplace(kernelName, kernel);
+
+    return kernel;
+}
+
+// Передавання набору аргументів OpenCL-ядру.
+int OpenCLSession::SetKernelArguments(
+    cl_kernel kernel,
+    const vector<KernelArgument>& arguments,
+    string& error
+) {
+
+    for (size_t i = 0; i < arguments.size(); ++i) {
+
+        const KernelArgument& argument = arguments[i];
+
+        if (argument.size == 0) {
+            error = "Kernel argument " + to_string(i) + " has invalid size.";
+            return InvalidInput;
+        }
+
+        cl_int status = clSetKernelArg(
+            kernel,
+            static_cast<cl_uint>(i),
+            argument.size,
+            argument.value
+        );
+
+        if (status != CL_SUCCESS) {
+
+            SetOpenCLError(
+                error,
+                "Failed to set OpenCL kernel argument " + to_string(i) + ".",
+                status
+            );
+
+            return KernelArgumentsFailed;
+        }
     }
 
     return Success;
@@ -295,21 +372,21 @@ int OpenCLSession::Initialize(
 }
 
 // Free slot's buffers
+// Звільнення буферів слота.
 void OpenCLSession::ReleaseSlotBuffers(ExecutionSlot& slot) {
 
-    if (slot.bufferResult != nullptr) {
-        clReleaseMemObject(slot.bufferResult);
-        slot.bufferResult = nullptr;
+    for (auto& buffer : slot.buffers) {
+
+        if (buffer.memory != nullptr) {
+            clReleaseMemObject(buffer.memory);
+            buffer.memory = nullptr;
+        }
+
+        buffer.capacityBytes = 0;
+        buffer.flags = 0;
     }
-    if (slot.bufferB != nullptr) {
-        clReleaseMemObject(slot.bufferB);
-        slot.bufferB = nullptr;
-    }
-    if (slot.bufferA != nullptr) {
-        clReleaseMemObject(slot.bufferA);
-        slot.bufferA = nullptr;
-    }
-    slot.capacityElements = 0;
+
+    slot.buffers.clear();
 }
 
 // Free slot's res.
@@ -317,10 +394,13 @@ void OpenCLSession::ReleaseSlotResources(ExecutionSlot& slot) {
 
     ReleaseSlotBuffers(slot);
 
-    if (slot.kernel != nullptr) {
-        clReleaseKernel(slot.kernel);
-        slot.kernel = nullptr;
+    for (auto& entry : slot.kernels) {
+        if (entry.second != nullptr) {
+            clReleaseKernel(entry.second);
+        }
     }
+    slot.kernels.clear();
+
     if (slot.queue != nullptr) {
         clReleaseCommandQueue(slot.queue);
         slot.queue = nullptr;
@@ -349,106 +429,184 @@ void OpenCLSession::ReleaseResources() {
     initialized_ = false;
 }
 
-// Check buffers, increase size if needed
-int OpenCLSession::EnsureBuffers(
+// Check buffers, create buffer/increase  size if needed
+// Перевірка та за потреби створення або збільшення буфера.
+int OpenCLSession::EnsureBuffer(
     ExecutionSlot& slot,
-    size_t count,
+    size_t index,
+    size_t requiredBytes,
+    cl_mem_flags flags,
     string& error
 ) {
 
-    // Current size is enough
-    if (count <= slot.capacityElements) {
+    if (requiredBytes == 0) {
+        error = "Buffer size must be greater than zero.";
+        return BufferCreationFailed;
+    }
+
+    // Забезпечуємо наявність потрібного індексу.
+    try {
+        if (slot.buffers.size() <= index) {
+            slot.buffers.resize(index + 1);
+        }
+    }
+    catch (const exception& e) {
+        error = e.what();
+        return InternalError;
+    }
+
+    ExecutionBuffer& buffer = slot.buffers[index];
+
+    // Перевикористовуємо наявний буфер, якщо його місткості достатньо
+    // і параметри доступу не змінилися.
+    if (
+        buffer.memory != nullptr &&
+        buffer.capacityBytes >= requiredBytes &&
+        buffer.flags == flags
+    ) {
         return Success;
     }
 
-    const size_t maxElements = numeric_limits<size_t>::max() / sizeof(cl_int);
+    // За можливості збільшуємо місткість поступово.
+    size_t newCapacity = requiredBytes;
 
-    if (count > maxElements) {
-        error = "Input array is too large.";
-        return InputTooLarge;
-    }
-
-    // Step by step increase
-    size_t newCapacity = count;
-
-    if (slot.capacityElements > 0 && slot.capacityElements <= maxElements / 2) {
+    if (
+        buffer.capacityBytes > 0 &&
+        buffer.flags == flags &&
+        buffer.capacityBytes <= numeric_limits<size_t>::max() / 2
+    ) {
         newCapacity = max(
-            count,
-            slot.capacityElements * 2
+            requiredBytes,
+            buffer.capacityBytes * 2
         );
     }
 
-    const size_t bytes = newCapacity * sizeof(cl_int);
     cl_int status = CL_SUCCESS;
 
-    // Create buffer A
-    cl_mem newBufferA = clCreateBuffer(
+    cl_mem newBuffer = clCreateBuffer(
         context_,
-        CL_MEM_READ_ONLY,
-        bytes,
+        flags,
+        newCapacity,
         nullptr,
         &status
     );
 
-    if (status != CL_SUCCESS || newBufferA == nullptr) {
+    if (status != CL_SUCCESS || newBuffer == nullptr) {
+
         SetOpenCLError(
             error,
-            "Failed to create input buffer A.",
+            "Failed to create OpenCL buffer at index " +
+                to_string(index) + ".",
             status
         );
 
-        return BufferACreationFailed;
+        return BufferCreationFailed;
     }
 
-    // Create buffer B
-    cl_mem newBufferB = clCreateBuffer(
-        context_,
-        CL_MEM_READ_ONLY,
+    // Замінюємо попередній буфер лише після успішного створення нового.
+    if (buffer.memory != nullptr) {
+        clReleaseMemObject(buffer.memory);
+    }
+
+    buffer.memory = newBuffer;
+    buffer.capacityBytes = newCapacity;
+    buffer.flags = flags;
+
+    return Success;
+}
+
+// Передавання даних із CPU у буфер GPU.
+int OpenCLSession::WriteBuffer(
+    ExecutionSlot& slot,
+    size_t index,
+    size_t bytes,
+    const void* data,
+    string& error
+) {
+
+    if (
+        slot.queue == nullptr ||
+        index >= slot.buffers.size() ||
+        slot.buffers[index].memory == nullptr ||
+        bytes == 0 ||
+        bytes > slot.buffers[index].capacityBytes ||
+        data == nullptr
+    ) {
+        error = "Invalid OpenCL buffer write request.";
+        return InvalidInput;
+    }
+
+    cl_int status = clEnqueueWriteBuffer(
+        slot.queue,
+        slot.buffers[index].memory,
+        CL_TRUE,
+        0,
         bytes,
+        data,
+        0,
         nullptr,
-        &status
+        nullptr
     );
 
-    if (status != CL_SUCCESS || newBufferB == nullptr) {
+    if (status != CL_SUCCESS) {
 
         SetOpenCLError(
             error,
-            "Failed to create input buffer B.",
+            "Failed to write OpenCL buffer at index " +
+                to_string(index) + ".",
             status
         );
-        clReleaseMemObject(newBufferA);
 
-        return BufferBCreationFailed;
+        return BufferWriteFailed;
     }
 
-    // Create output buffer
-    cl_mem newBufferResult = clCreateBuffer(
-        context_,
-        CL_MEM_WRITE_ONLY,
+    return Success;
+}
+
+// Отримання даних із буфера GPU.
+int OpenCLSession::ReadBuffer(
+    ExecutionSlot& slot,
+    size_t index,
+    size_t bytes,
+    void* data,
+    string& error
+) {
+
+    if (
+        slot.queue == nullptr ||
+        index >= slot.buffers.size() ||
+        slot.buffers[index].memory == nullptr ||
+        bytes == 0 ||
+        bytes > slot.buffers[index].capacityBytes ||
+        data == nullptr
+    ) {
+        error = "Invalid OpenCL buffer read request.";
+        return InvalidInput;
+    }
+
+    cl_int status = clEnqueueReadBuffer(
+        slot.queue,
+        slot.buffers[index].memory,
+        CL_TRUE,
+        0,
         bytes,
+        data,
+        0,
         nullptr,
-        &status
+        nullptr
     );
 
-    if (status != CL_SUCCESS || newBufferResult == nullptr) {
+    if (status != CL_SUCCESS) {
 
         SetOpenCLError(
             error,
-            "Failed to create output buffer.",
+            "Failed to read OpenCL buffer at index " +
+                to_string(index) + ".",
             status
         );
-        clReleaseMemObject(newBufferA);
-        clReleaseMemObject(newBufferB);
 
-        return BufferResultCreationFailed;
+        return BufferReadFailed;
     }
-
-    // Replace old buffers
-    ReleaseSlotBuffers(slot);
-    slot.bufferA = newBufferA;
-    slot.bufferB = newBufferB;
-    slot.bufferResult = newBufferResult;
-    slot.capacityElements = newCapacity;
 
     return Success;
 }
@@ -527,6 +685,12 @@ int OpenCLSession::AddArrays(
         error = "Input array is too large for this kernel.";
         return InputTooLarge;
     }
+    if (count > numeric_limits<size_t>::max() / sizeof(cl_int)) {
+        error = "Input array is too large.";
+        return InputTooLarge;
+    }
+
+    const size_t bytes = count * sizeof(cl_int);
 
     // Prepare output array
     try {
@@ -564,15 +728,26 @@ int OpenCLSession::AddArrays(
 
 
     // RAII: always return slot
-    unique_ptr<
-        ExecutionSlot,
-        decltype(releaseSlot)
-    > slotGuard(slot, releaseSlot);
+    unique_ptr<ExecutionSlot, decltype(releaseSlot)> slotGuard(slot, releaseSlot);
 
-    // 1. Перевіряємо місткість буферів.
-    int result = EnsureBuffers(
+    // 1. Отримуємо потрібне ядро.
+    cl_kernel kernel = GetKernel(
         *slot,
-        count,
+        "add_arrays",
+        error
+    );
+
+    if (kernel == nullptr) {
+        return KernelCreationFailed;
+    }
+
+    // 2. Забезпечуємо буфери для операції.
+
+    int result = EnsureBuffer(
+        *slot,
+        0,
+        bytes,
+        CL_MEM_READ_ONLY,
         error
     );
 
@@ -580,128 +755,89 @@ int OpenCLSession::AddArrays(
         return result;
     }
 
-    const size_t bytes = count * sizeof(cl_int);
+    result = EnsureBuffer(
+        *slot,
+        1,
+        bytes,
+        CL_MEM_READ_ONLY,
+        error
+    );
 
-    // 2. Send input arrays
+    if (result != Success) {
+        return result;
+    }
+
+    result = EnsureBuffer(
+        *slot,
+        2,
+        bytes,
+        CL_MEM_WRITE_ONLY,
+        error
+    );
+
+    if (result != Success) {
+        return result;
+    }
+
+    // Зберігаємо локальні посилання на буфери.
+    cl_mem bufferA = slot->buffers[0].memory;
+    cl_mem bufferB = slot->buffers[1].memory;
+    cl_mem bufferResult = slot->buffers[2].memory;
     
-    cl_int status = clEnqueueWriteBuffer(
-        slot->queue,
-        slot->bufferA,
-        CL_TRUE,
+    // 3. Send input arrays
+
+    result = WriteBuffer(
+        *slot,
         0,
         bytes,
         inputA.data(),
-        0,
-        nullptr,
-        nullptr
+        error
     );
 
-    if (status != CL_SUCCESS) {
-        SetOpenCLError(
-            error,
-            "Failed to write input buffer A.",
-            status
-        );
-        return BufferAWriteFailed;
+    if (result != Success) {
+        return result;
     }
 
-    status = clEnqueueWriteBuffer(
-        slot->queue,
-        slot->bufferB,
-        CL_TRUE,
-        0,
+    result = WriteBuffer(
+        *slot,
+        1,
         bytes,
         inputB.data(),
-        0,
-        nullptr,
-        nullptr
+        error
     );
 
-    if (status != CL_SUCCESS) {
-        SetOpenCLError(
-            error,
-            "Failed to write input buffer B.",
-            status
-        );
-        return BufferBWriteFailed;
+    if (result != Success) {
+        return result;
     }
 
-    // 3. Send args to Core
+    // 4. Передаємо аргументи ядру.
 
     const cl_uint kernelCount = static_cast<cl_uint>(count);
 
-    status = clSetKernelArg(
-        slot->kernel,
-        0,
-        sizeof(cl_mem),
-        &slot->bufferA
+    const vector<KernelArgument> arguments = {
+
+        { sizeof(cl_mem), &bufferA },
+        { sizeof(cl_mem), &bufferB },
+        { sizeof(cl_mem), &bufferResult },
+        { sizeof(cl_uint), &kernelCount }
+    };
+
+    result = SetKernelArguments(
+        kernel,
+        arguments,
+        error
     );
 
-    if (status != CL_SUCCESS) {
-        SetOpenCLError(
-            error,
-            "Failed to set kernel argument 0.",
-            status
-        );
-        return KernelArgument0Failed;
+    if (result != Success) {
+        return result;
     }
 
-    status = clSetKernelArg(
-        slot->kernel,
-        1,
-        sizeof(cl_mem),
-        &slot->bufferB
-    );
-
-    if (status != CL_SUCCESS) {
-        SetOpenCLError(
-            error,
-            "Failed to set kernel argument 1.",
-            status
-        );
-        return KernelArgument1Failed;
-    }
-
-    status = clSetKernelArg(
-        slot->kernel,
-        2,
-        sizeof(cl_mem),
-        &slot->bufferResult
-    );
-
-    if (status != CL_SUCCESS) {
-        SetOpenCLError(
-            error,
-            "Failed to set kernel argument 2.",
-            status
-        );
-        return KernelArgument2Failed;
-    }
-
-    status = clSetKernelArg(
-        slot->kernel,
-        3,
-        sizeof(cl_uint),
-        &kernelCount
-    );
-
-    if (status != CL_SUCCESS) {
-
-        SetOpenCLError(
-            error,
-            "Failed to set kernel argument 3.",
-            status
-        );
-
-        return KernelArgument3Failed;
-    }
-
-    // 4. Запускаємо обчислювальне ядро.
+    // 5. Запускаємо обчислювальне ядро.
 
     const size_t globalSize = count;
-    status = clEnqueueNDRangeKernel(
+    cl_int status = clEnqueueNDRangeKernel(
         slot->queue,
-        slot->kernel,
+        kernel,
         1,
         nullptr,
         &globalSize,
@@ -722,28 +858,22 @@ int OpenCLSession::AddArrays(
 
     pendingCommands = true;
 
-    // 5. Отримуємо результат.
+    // 6. Отримуємо результат.
 
-    status = clEnqueueReadBuffer(
-        slot->queue,
-        slot->bufferResult,
-        CL_TRUE,
-        0,
+    result = ReadBuffer(
+        *slot,
+        2,
         bytes,
         output.data(),
-        0,
-        nullptr,
-        nullptr
+        error
     );
 
-    if (status != CL_SUCCESS) {
-        SetOpenCLError(
-            error,
-            "Failed to read OpenCL result.",
-            status
-        );
-        return ResultReadFailed;
+    if (result != Success) {
+        return result;
     }
+
+// CL_TRUE означає, що читання завершилося.
+pendingCommands = false;
 
     // CL_TRUE означає, що читання завершилось до повернення з clEnqueueReadBuffer.
 

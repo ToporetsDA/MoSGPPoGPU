@@ -4,7 +4,7 @@ namespace {
 
 FormatterStatus AppendValue(
     const Value& value,
-    PreparedData& output,
+    PreparedArray& output,
     bool& typeInitialized,
     size_t index,
     string& error
@@ -160,36 +160,43 @@ FormatterStatus InputFormatter::Prepare(
 
     // 5. Визначаємо тип структури.
 
+    FormatterStatus status = FormatterStatus::Success;
+
     if (structure == "val") {
-        return HandleVal(
+        status = HandleVal(
             input,
             details,
             output,
             error
         );
     }
-
-    if (structure == "array") {
-
-        return HandleArray(
+    else if (structure == "array") {
+        status = HandleArray(
             input,
             details,
             output,
             error
         );
     }
-
-    if (structure == "tree") {
-        return HandleTree(
+    else if (structure == "tree") {
+        status = HandleTree(
             input,
             details,
             output,
             error
         );
     }
+    else {
+        error = "Unsupported input structure: " + structure;
+        return FormatterStatus::InvalidStructure;
+    }
 
-    error = "Unsupported input structure: " + structure;
-    return FormatterStatus::InvalidStructure;
+    // Зберігаємо операцію після успішного форматування.
+    if (status == FormatterStatus::Success) {
+        output.operation = operation;
+    }
+
+    return status;
 }
 
 // Форматування масиву простих значень.
@@ -210,16 +217,19 @@ FormatterStatus InputFormatter::HandleVal(
 
         const string nodeType = details.Get("nodeType").As<String>().Utf8Value();
 
+        PreparedArray& preparedArray = output.arrays.emplace_back();
+        preparedArray.name = "input";
+
         // Для val тип задається явно.
         if (nodeType == "int32") {
-            output.valueType = GpuValueType::Int32;
+            preparedArray.valueType = GpuValueType::Int32;
         }
         else if (nodeType == "boolean") {
-            output.valueType = GpuValueType::Boolean;
+            preparedArray.valueType = GpuValueType::Boolean;
         }
         else if (nodeType == "string") {
-            output.valueType = GpuValueType::String;
-            output.stringOffsets.push_back(0);
+            preparedArray.valueType = GpuValueType::String;
+            preparedArray.stringOffsets.push_back(0);
         }
         else {
             error = "Unsupported val nodeType: " + nodeType;
@@ -236,7 +246,7 @@ FormatterStatus InputFormatter::HandleVal(
 
             FormatterStatus status = AppendValue(
                 element,
-                output,
+                preparedArray,
                 typeInitialized,
                 i,
                 error
@@ -294,26 +304,79 @@ FormatterStatus InputFormatter::HandleArray(
             return FormatterStatus::UnsupportedNodeType;
         }
 
-        // Отримання назви поля, яке потрібно передати на GPU.
-        Value fieldValue = details.Get("comparisonField");
+        // Отримуємо перелік полів для передавання на GPU.
+        vector<string> fieldNames;
 
-        if (!fieldValue.IsString()) {
-            error = "Missing or invalid comparisonField.";
-            return FormatterStatus::MissingComparisonField;
+        if (details.Has("fields")) {
+
+            Value fieldsValue = details.Get("fields");
+
+            if (!fieldsValue.IsArray()) {
+                error = "fields must be an array.";
+                return FormatterStatus::InvalidDetails;
+            }
+
+            Array fields = fieldsValue.As<Array>();
+
+            if (fields.Length() == 0) {
+                error = "fields cannot be empty.";
+                return FormatterStatus::InvalidDetails;
+            }
+
+            for (uint32_t i = 0; i < fields.Length(); ++i) {
+
+                Value fieldValue = fields.Get(i);
+
+                if (!fieldValue.IsString()) {
+                    error = "Field name at index " + to_string(i) + " must be a string.";
+                    return FormatterStatus::InvalidDetails;
+                }
+
+                string fieldName = fieldValue.As<String>().Utf8Value();
+
+                if (fieldName.empty()) {
+                    error = "Field name cannot be empty.";
+                    return FormatterStatus::InvalidDetails;
+                }
+
+                if (find(fieldNames.begin(), fieldNames.end(), fieldName) != fieldNames.end()) {
+                    error = "Duplicate field name: " + fieldName;
+                    return FormatterStatus::InvalidDetails;
+                }
+
+                fieldNames.push_back(move(fieldName));
+            }
+        }
+        else {
+
+            // Старий формат залишається сумісним.
+            Value fieldValue = details.Get("comparisonField");
+
+            if (!fieldValue.IsString()) {
+                error = "Missing or invalid comparisonField.";
+                return FormatterStatus::MissingComparisonField;
+            }
+
+            string comparisonField = fieldValue.As<String>().Utf8Value();
+
+            if (comparisonField.empty()) {
+                error = "comparisonField cannot be empty.";
+                return FormatterStatus::MissingComparisonField;
+            }
+
+            fieldNames.push_back(comparisonField);
         }
 
-        const string comparisonField = fieldValue.As<String>().Utf8Value();
+        // Створюємо окремий PreparedArray для кожного поля.
+        output.arrays.reserve(fieldNames.size());
 
-        if (comparisonField.empty()) {
-            error = "comparisonField cannot be empty.";
-            return FormatterStatus::MissingComparisonField;
+        vector<uint8_t> typeInitialized(fieldNames.size(), 0);
+
+        for (const string& fieldName : fieldNames) {
+
+            PreparedArray& preparedArray = output.arrays.emplace_back();
+            preparedArray.name = fieldName;
         }
-
-        const String fieldKey = String::New(env, comparisonField);
-
-        output.sourceIndices.reserve(input.Length());
-
-        bool typeInitialized = false;
 
         // Обробка початкового масиву об'єктів.
         for (uint32_t i = 0; i < input.Length(); ++i) {
@@ -322,34 +385,45 @@ FormatterStatus InputFormatter::HandleArray(
 
             if (!item.IsObject() || item.IsNull() || item.IsArray()) {
                 error = "Input element at index " + to_string(i) + " is not a valid object.";
-
                 output = PreparedData{};
                 return FormatterStatus::InvalidInput;
             }
 
             Object record = item.As<Object>();
 
-            if (!record.Has(fieldKey)) {
-                error = "Field '" + comparisonField + "' is missing in input element at index " + to_string(i) + ".";
-                output = PreparedData{};
-                return FormatterStatus::InvalidValue;
+            // Обробляємо всі поля поточного об'єкта.
+            for (size_t fieldIndex = 0; fieldIndex < fieldNames.size(); ++fieldIndex) {
+
+                const string& fieldName = fieldNames[fieldIndex];
+                const String fieldKey = String::New(env, fieldName);
+
+                if (!record.Has(fieldKey)) {
+                    error = "Field '" + fieldName + "' is missing in input element at index " + to_string(i) + ".";
+
+                    output = PreparedData{};
+                    return FormatterStatus::InvalidValue;
+                }
+
+                Value field = record.Get(fieldKey);
+
+                bool initialized = typeInitialized[fieldIndex] != 0;
+
+                FormatterStatus status = AppendValue(
+                    field,
+                    output.arrays[fieldIndex],
+                    initialized,
+                    i,
+                    error
+                );
+
+                typeInitialized[fieldIndex] = initialized ? 1 : 0;
+
+                if (status != FormatterStatus::Success) {
+                    output = PreparedData{};
+                    return status;
+                }
             }
 
-            Value field = record.Get(fieldKey);
-
-            // 4. Перетворюємо значення через спільний механізм.
-
-            FormatterStatus status = AppendValue(
-                field,
-                output,
-                typeInitialized,
-                i,
-                error
-            );
-            if (status != FormatterStatus::Success) {
-                output = PreparedData{};
-                return status;
-            }
             // Зберігаємо індекс початкового об'єкта.
             output.sourceIndices.push_back(i);
         }
@@ -358,7 +432,7 @@ FormatterStatus InputFormatter::HandleArray(
         output.structure = DataStructure::Array;
         output.elementCount = input.Length();
 
-        output.comparisonField = comparisonField;
+        output.comparisonField = fieldNames.front();
 
         return FormatterStatus::Success;
     }
@@ -392,20 +466,69 @@ FormatterStatus InputFormatter::HandleTree(
             return FormatterStatus::UnsupportedNodeType;
         }
 
-        // 2. Отримуємо comparisonField.
+        // 2. Отримуємо перелік полів для передавання на GPU.
 
-        Value comparisonFieldValue = details.Get("comparisonField");
+        vector<string> fieldNames;
 
-        if (!comparisonFieldValue.IsString()) {
-            error = "Missing or invalid comparisonField.";
-            return FormatterStatus::MissingComparisonField;
+        if (details.Has("fields")) {
+
+            Value fieldsValue = details.Get("fields");
+
+            if (!fieldsValue.IsArray()) {
+                error = "fields must be an array.";
+                return FormatterStatus::InvalidDetails;
+            }
+
+            Array fields = fieldsValue.As<Array>();
+
+            if (fields.Length() == 0) {
+                error = "fields cannot be empty.";
+                return FormatterStatus::InvalidDetails;
+            }
+
+            for (uint32_t i = 0; i < fields.Length(); ++i) {
+
+                Value fieldValue = fields.Get(i);
+
+                if (!fieldValue.IsString()) {
+                    error = "Field name at index " +
+                        to_string(i) + " must be a string.";
+                    return FormatterStatus::InvalidDetails;
+                }
+
+                string fieldName = fieldValue.As<String>().Utf8Value();
+
+                if (fieldName.empty()) {
+                    error = "Field name cannot be empty.";
+                    return FormatterStatus::InvalidDetails;
+                }
+
+                if (find(fieldNames.begin(), fieldNames.end(), fieldName) != fieldNames.end()) {
+                    error = "Duplicate field name: " + fieldName;
+                    return FormatterStatus::InvalidDetails;
+                }
+
+                fieldNames.push_back(move(fieldName));
+            }
         }
+        else {
 
-        const string comparisonField = comparisonFieldValue.As<String>().Utf8Value();
+            // Старий формат залишається сумісним.
+            Value fieldValue = details.Get("comparisonField");
 
-        if (comparisonField.empty()) {
-            error = "comparisonField cannot be empty.";
-            return FormatterStatus::MissingComparisonField;
+            if (!fieldValue.IsString()) {
+                error = "Missing or invalid comparisonField.";
+                return FormatterStatus::MissingComparisonField;
+            }
+
+            string comparisonField = fieldValue.As<String>().Utf8Value();
+
+            if (comparisonField.empty()) {
+                error = "comparisonField cannot be empty.";
+                return FormatterStatus::MissingComparisonField;
+            }
+
+            fieldNames.push_back(comparisonField);
         }
 
         // 3. Отримуємо childrenField.
@@ -422,6 +545,15 @@ FormatterStatus InputFormatter::HandleTree(
             return FormatterStatus::MissingChildrenField;
         }
 
+        // childrenField не може одночасно бути полем даних.
+        if (
+            find(fieldNames.begin(), fieldNames.end(), childrenField)
+            != fieldNames.end()
+        ) {
+            error = "childrenField cannot be included in fields.";
+            return FormatterStatus::InvalidDetails;
+        }
+
         // 4. Отримуємо backTrace.
 
         bool backTrace = false;
@@ -435,7 +567,6 @@ FormatterStatus InputFormatter::HandleTree(
             backTrace = backTraceValue.As<Boolean>().Value();
         }
 
-        const String comparisonKey = String::New(env, comparisonField);
         const String childrenKey = String::New(env, childrenField);
         struct PendingNode {
             Object node;
@@ -446,8 +577,17 @@ FormatterStatus InputFormatter::HandleTree(
         vector<PendingNode> stack;
         vector<Object> processedNodes;
 
-        // Тип визначається за першим значенням.
-        bool typeInitialized = false;
+        // Створюємо окремий PreparedArray для кожного поля.
+        output.arrays.reserve(fieldNames.size());
+
+        vector<uint8_t> typeInitialized(fieldNames.size(), 0);
+
+        for (const string& fieldName : fieldNames) {
+
+            PreparedArray& preparedArray = output.arrays.emplace_back();
+            preparedArray.name = fieldName;
+        }
+
         const uint32_t rootCount = input.Length();
 
         // 5. Додаємо корені у зворотному порядку.
@@ -461,7 +601,8 @@ FormatterStatus InputFormatter::HandleTree(
                 rootValue.IsArray()) {
 
                 error = "Root element at index " + to_string(i - 1) + " is not a valid object.";
-
+                output = PreparedData{};
+                
                 return FormatterStatus::InvalidInput;
             }
 
@@ -503,36 +644,43 @@ FormatterStatus InputFormatter::HandleTree(
 
             const int32_t currentIndex = static_cast<int32_t>(output.treePositions.size());
 
-            // 7. Отримуємо comparisonField.
+            // 7. Обробляємо всі поля поточного вузла.
 
-            if (!current.node.Has(comparisonKey)) {
-                error = "Field '" + comparisonField + "' is missing in a tree node.";
-                output = PreparedData{};
-                return FormatterStatus::InvalidValue;
+            for (size_t fieldIndex = 0; fieldIndex < fieldNames.size(); ++fieldIndex) {
+
+                const string& fieldName = fieldNames[fieldIndex];
+                const String fieldKey = String::New(env, fieldName);
+
+                if (!current.node.Has(fieldKey)) {
+                    error = "Field '" + fieldName + "' is missing in a tree node.";
+
+                    output = PreparedData{};
+                    return FormatterStatus::InvalidValue;
+                }
+
+                Value field = current.node.Get(fieldKey);
+
+                bool initialized = typeInitialized[fieldIndex] != 0;
+
+                FormatterStatus status = AppendValue(
+                    field,
+                    output.arrays[fieldIndex],
+                    initialized,
+                    output.treePositions.size(),
+                    error
+                );
+
+                typeInitialized[fieldIndex] = initialized ? 1 : 0;
+
+                if (status != FormatterStatus::Success) {
+                    output = PreparedData{};
+                    return status;
+                }
             }
-
-            Value field = current.node.Get(comparisonKey);
-
-            // 8. Кодуємо значення через спільний механізм.
-
-            FormatterStatus status = AppendValue(
-                field,
-                output,
-                typeInitialized,
-                output.treePositions.size(),
-                error
-            );
-
-            if (status != FormatterStatus::Success) {
-                output = PreparedData{};
-                return status;
-            }
-
-            // Зберігаємо оброблений вузол.
-
-            processedNodes.push_back(current.node);
 
             // 9. Зберігаємо його початкову позицію.
+
+            processedNodes.push_back(current.node);
 
             TreeNodePosition position;
 
@@ -591,16 +739,11 @@ FormatterStatus InputFormatter::HandleTree(
 
         // 11. Завершуємо формування PreparedData.
 
-        if (comparisonField == childrenField) {
-            error = "comparisonField and childrenField must be different.";
-            return FormatterStatus::InvalidDetails;
-        }
-
         output.structure = DataStructure::Tree;
         output.elementCount = output.treePositions.size();
         output.backTrace = backTrace;
 
-        output.comparisonField = comparisonField;
+        output.comparisonField = fieldNames.front();
         output.childrenField = childrenField;
 
         return FormatterStatus::Success;

@@ -4,13 +4,13 @@ const MINUTE_MS = 60 * 1000
 
 // Коди днів тижня, які використовуються в SciWork.
 const WEEKDAY_INDEX = {
-    Sun: 0,
     Mo: 1,
     Tue: 2,
     Wed: 3,
     Thu: 4,
     Fri: 5,
-    Sat: 6
+    Sat: 6,
+    Sun: 7
 }
 
 // isTimed
@@ -76,7 +76,6 @@ const parseTime = (value) => {
         minute: Number(match[2])
     }
 }
-
 
 // Перетворення календарної дати та часу на Date.
 //
@@ -241,7 +240,7 @@ const findNextOccurrenceStart = (object, now) => {
     )
 }
 
-// Основна CPU-операція.
+// Основна операція.
 //
 // Кожен рядок результату відповідає одному activity._id.
 const evaluateActivityStartConditionsCPU = (
@@ -254,20 +253,12 @@ const evaluateActivityStartConditionsCPU = (
     const objectIds = []
     const conditions = new Uint8Array(objects.length)
     const eventTimes = new Array(objects.length).fill(null)
-    const seenIds = new Set()
     const nowTime = now.getTime()
 
     for (let i = 0; i < objects.length; i++) {
 
         const activity = objects[i]
 
-        if (seenIds.has(activity._id)) {
-            throw new TypeError(
-                `Duplicate activity _id: ${activity._id}.`
-            )
-        }
-
-        seenIds.add(activity._id)
         objectIds.push(activity._id)
 
         const nextStart = findNextOccurrenceStart(activity, now)
@@ -280,11 +271,28 @@ const evaluateActivityStartConditionsCPU = (
 
         // Аналог diffTime(startDateTime, now, "minutes").
         // Не округлюємо: дробові хвилини зберігаються.
+
+        // TO CPU
         const diffMinutes = (nextStartTime - nowTime) / MINUTE_MS
         if (diffMinutes >= 0 && diffMinutes <= maxDelayMinutes) {
             conditions[i] = 1
         }
     }
+
+    // TO GPU (масова перевірка умов)
+    // робити тут 1 раз. ніякого циклу. Це відбувається паралельно для кожного типу сповіщень (розпаралелювання на CPU)
+
+    // (1) reduce (array - val) ( nextStartTime - nowTime ) = diff
+    // (2) divide (array / val) ( diff / MINUTE_MS ) = diffMinutes
+    
+    // (3) less than (array < value) ( diffMinutes < 0 )
+    // (4) bigger than (array > value) ( diffMinutes > maxDelayMinutes )
+
+    // (5) and (array && array (поелементно)) ( !(3) && !(4) )
+
+
+
+    // return conditions
 
     return {
         objectIds,

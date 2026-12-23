@@ -31,14 +31,33 @@ struct TreeNodePosition {
     int32_t childIndex = -1;
 };
 
-// Підготовлені дані для GPU.
-struct PreparedData {
-    DataStructure structure = DataStructure::Val;
+// Один типізований масив підготовлених даних.
+// Один типізований масив результатів обчислення.
+struct PreparedArray {
+
+    // Назва поля початкових об'єктів.
+    // Для структури val використовується "input".
+    string name;
+
     GpuValueType valueType = GpuValueType::Int32;
 
-    size_t elementCount = 0;
     vector<uint8_t> valueBytes;
     vector<size_t> stringOffsets;
+};
+
+
+// Підготовлені дані для GPU.
+struct PreparedData {
+
+    DataStructure structure = DataStructure::Val;
+
+    // Назва обчислювальної операції.
+    string operation;
+
+    size_t elementCount = 0;
+
+    // Типізовані масиви для передавання на GPU.
+    vector<PreparedArray> arrays;
 
     vector<size_t> sourceIndices;
     vector<TreeNodePosition> treePositions;
@@ -48,7 +67,6 @@ struct PreparedData {
 
     bool backTrace = false;
 };
-
 // structure - очікуваний формат результату (val, array або tree);
 // valueType - тип значень результату, незалежний від типу вхідних даних;
 // elementCount - кількість результатних значень;
@@ -57,10 +75,18 @@ struct PreparedData {
 
 // Результат обчислення.
 struct ResultData {
+
     DataStructure structure = DataStructure::Val;
-    GpuValueType valueType = GpuValueType::Int32;
 
     size_t elementCount = 0;
+
+    // Типізовані масиви результатів.
+    vector<PreparedArray> arrays;
+
+    // Тимчасові поля старого формату.
+    // Видалимо після переходу OutputFormatter на arrays.
+    GpuValueType valueType = GpuValueType::Int32;
+
     vector<uint8_t> valueBytes;
     vector<size_t> stringOffsets;
 };
