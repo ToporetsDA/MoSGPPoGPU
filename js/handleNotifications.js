@@ -47,16 +47,17 @@ await handleNotifications({
 
 const notificationTypes = [
     {
-        checker: evaluateActivityStartConditionsCPU,
+        checker: (objects, details) =>
+            evaluateActivityStartConditionsGPU(
+                objects,
+                details,
+                callGPU
+            ),
         fingerprint: createActivityStartFingerprint,
+        
         type: 'activityStartsSoon',
-        details: {
-            maxDelayMinutes: 60
-        },
-        delays: {
-            delay: 15,
-            delayMax: 60
-        }
+        details: { maxDelayMinutes: 60 },
+        delays: { delay: 15, delayMax: 60 }
     }
 ]
 

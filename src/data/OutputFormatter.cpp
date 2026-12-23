@@ -74,6 +74,64 @@ FormatterStatus OutputFormatter::Restore(
                 }
                 break;
             }
+            case GpuValueType::Int64: {
+
+                if (
+                    count > numeric_limits<size_t>::max() / sizeof(int64_t) ||
+                    result.valueBytes.size() != count * sizeof(int64_t)
+                ) {
+                    fail(
+                        FormatterStatus::InvalidValue,
+                        "Invalid Int64 result buffer size."
+                    );
+                    return status;
+                }
+
+                for (size_t i = 0; i < count; ++i) {
+
+                    int64_t value = 0;
+
+                    memcpy(
+                        &value,
+                        result.valueBytes.data() + i * sizeof(int64_t),
+                        sizeof(int64_t)
+                    );
+
+                    values.push_back(BigInt::New(env, value));
+                }
+
+                break;
+            }
+            case GpuValueType::Float32: {
+
+                if (
+                    count > numeric_limits<size_t>::max() / sizeof(float) ||
+                    result.valueBytes.size() != count * sizeof(float)
+                ) {
+                    fail(
+                        FormatterStatus::InvalidValue,
+                        "Invalid Float32 result buffer size."
+                    );
+                    return status;
+                }
+
+                for (size_t i = 0; i < count; ++i) {
+
+                    float value = 0.0f;
+
+                    memcpy(
+                        &value,
+                        result.valueBytes.data() + i * sizeof(float),
+                        sizeof(float)
+                    );
+
+                    values.push_back(
+                        Number::New(env, static_cast<double>(value))
+                    );
+                }
+
+                break;
+            }
             case GpuValueType::Boolean: {
 
                 if (result.valueBytes.size() != count) {

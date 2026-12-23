@@ -63,6 +63,54 @@ testRestore(
     [-10, 0, 42]
 )
 
+// VAL: Int64
+
+testRestore(
+    'VAL Int64',
+    {
+        operation: 'test',
+        structure: 'val',
+        details: { nodeType: 'int64' },
+        input: [
+            1735000000000n,
+            1735000300000n,
+            0n
+        ]
+    },
+    {
+        structure: 'val',
+        valueType: 'int64',
+        values: [
+            1735000300000n,
+            1735000600000n,
+            0n
+        ]
+    },
+    [
+        1735000300000n,
+        1735000600000n,
+        0n
+    ]
+)
+
+
+// VAL: Float32
+
+testRestore(
+    'VAL Float32',
+    {
+        operation: 'test',
+        structure: 'val',
+        details: { nodeType: 'float32' },
+        input: [0.1, 5.25, 15.75]
+    },
+    {
+        structure: 'val',
+        valueType: 'float32',
+        values: [0.1, 5.25, 15.75]
+    },
+    [0.1, 5.25, 15.75].map(Math.fround)
+)
 
 // VAL: Int32 -> Boolean
 
@@ -476,5 +524,7 @@ testRestoreError(
     },
     105
 )
+
+
 
 console.log('\nAll InputFormatter Restore tests passed.')

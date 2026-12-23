@@ -12,27 +12,72 @@ FormatterStatus AppendValue(
     GpuValueType detectedType;
 
     int32_t intValue = 0;
+    int64_t int64Value = 0;
+    float floatValue = 0.0f;
     uint8_t booleanValue = 0;
     string stringValue;
 
     // Визначаємо тип і перевіряємо значення.
-    if (value.IsNumber()) {
-        const double number = value.As<Number>().DoubleValue();
 
-        if (
-            !isfinite(number) ||
-            trunc(number) != number ||
-            number < numeric_limits<int32_t>::min() ||
-            number > numeric_limits<int32_t>::max()
-        ) {
-            error = "Invalid int32 value at index " +
+    if (value.IsBigInt()) {
+
+        bool lossless = false;
+
+        int64Value = value.As<BigInt>().Int64Value(&lossless);
+
+        if (!lossless) {
+            error = "Invalid int64 value at index " +
                 to_string(index) + ".";
 
             return FormatterStatus::InvalidValue;
         }
 
-        intValue = static_cast<int32_t>(number);
-        detectedType = GpuValueType::Int32;
+        detectedType = GpuValueType::Int64;
+    }
+    else if (value.IsNumber()) {
+
+        const double number = value.As<Number>().DoubleValue();
+
+        // Float32 використовується лише тоді,
+        // коли тип був заданий явно.
+        if (
+            typeInitialized &&
+            output.valueType == GpuValueType::Float32
+        ) {
+
+            if (
+                !isfinite(number) ||
+                number < -numeric_limits<float>::max() ||
+                number > numeric_limits<float>::max()
+            ) {
+                error = "Invalid float32 value at index " + to_string(index) + ".";
+                return FormatterStatus::InvalidValue;
+            }
+
+            floatValue = static_cast<float>(number);
+
+            if (!isfinite(floatValue)) {
+                error = "Invalid float32 value at index " + to_string(index) + ".";
+                return FormatterStatus::InvalidValue;
+            }
+
+            detectedType = GpuValueType::Float32;
+        }
+        else {
+
+            if (
+                !isfinite(number) ||
+                trunc(number) != number ||
+                number < numeric_limits<int32_t>::min() ||
+                number > numeric_limits<int32_t>::max()
+            ) {
+                error = "Invalid int32 value at index " + to_string(index) + ".";
+                return FormatterStatus::InvalidValue;
+            }
+
+            intValue = static_cast<int32_t>(number);
+            detectedType = GpuValueType::Int32;
+        }
     }
     else if (value.IsBoolean()) {
         booleanValue = value.As<Boolean>().Value() ? 1 : 0;
@@ -49,7 +94,9 @@ FormatterStatus AppendValue(
 
     // Визначаємо тип за першим значенням,
     // якщо він ще не був заданий.
+
     if (!typeInitialized) {
+
         output.valueType = detectedType;
         typeInitialized = true;
 
@@ -59,29 +106,70 @@ FormatterStatus AppendValue(
     }
 
     // В одному PreparedData зберігається один тип значень.
+
     if (output.valueType != detectedType) {
         error = "Mixed value types are not supported. " "Invalid value at index " + to_string(index) + ".";
         return FormatterStatus::InvalidValue;
     }
 
     // Додаємо бінарне представлення.
+
     switch (detectedType) {
         case GpuValueType::Int32: {
 
             const size_t offset = output.valueBytes.size();
-            output.valueBytes.resize(offset + sizeof(int32_t));
+
+            output.valueBytes.resize(
+                offset + sizeof(int32_t)
+            );
+
             memcpy(
                 output.valueBytes.data() + offset,
                 &intValue,
                 sizeof(int32_t)
             );
+
+            break;
+        }
+        case GpuValueType::Int64: {
+
+            const size_t offset = output.valueBytes.size();
+
+            output.valueBytes.resize(
+                offset + sizeof(int64_t)
+            );
+
+            memcpy(
+                output.valueBytes.data() + offset,
+                &int64Value,
+                sizeof(int64_t)
+            );
+
+            break;
+        }
+        case GpuValueType::Float32: {
+
+            const size_t offset = output.valueBytes.size();
+
+            output.valueBytes.resize(
+                offset + sizeof(float)
+            );
+
+            memcpy(
+                output.valueBytes.data() + offset,
+                &floatValue,
+                sizeof(float)
+            );
+
             break;
         }
         case GpuValueType::Boolean: {
+
             output.valueBytes.push_back(booleanValue);
             break;
         }
         case GpuValueType::String: {
+
             const auto* bytes = reinterpret_cast<const uint8_t*>(stringValue.data());
 
             output.valueBytes.insert(
@@ -90,7 +178,10 @@ FormatterStatus AppendValue(
                 bytes + stringValue.size()
             );
 
-            output.stringOffsets.push_back(output.valueBytes.size());
+            output.stringOffsets.push_back(
+                output.valueBytes.size()
+            );
+
             break;
         }
         default: {
@@ -223,6 +314,12 @@ FormatterStatus InputFormatter::HandleVal(
         // Для val тип задається явно.
         if (nodeType == "int32") {
             preparedArray.valueType = GpuValueType::Int32;
+        }
+        else if (nodeType == "int64") {
+            preparedArray.valueType = GpuValueType::Int64;
+        }
+        else if (nodeType == "float32") {
+            preparedArray.valueType = GpuValueType::Float32;
         }
         else if (nodeType == "boolean") {
             preparedArray.valueType = GpuValueType::Boolean;

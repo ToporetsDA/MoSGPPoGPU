@@ -1,24 +1,4 @@
-
 const MINUTE_MS = 60_000
-
-// Отримання дозволених User._id з userList.
-const getAccessibleUserIds = (userList) => {
-
-    const result = new Set()
-
-    for (let i = 0; i < userList.length; i++) {
-        const entry = userList[i]
-        if (entry.access >= 0) {
-            result.add(entry.id)
-        }
-    }
-
-    // GPU
-    // (1) less than (array < value) (userLIst < 0)
-    // (2) invert (array) ( (1) ) = result
-
-    return result
-}
 
 // Отримання персональних налаштувань сповіщень.
 const DEFAULT_NOTIFICATION_DELAY = 5
@@ -26,7 +6,7 @@ const DEFAULT_NOTIFICATION_DELAY = 5
 // Отримання персонального часу попередження для конкретного типу.
 const getNotificationDelay = (user, notificationType) => {
 
-    const notificationDelays =user.currentSettings?.notificationsDelay ?? []
+    const notificationDelays = user.currentSettings?.notificationsDelay ?? []
 
     const setting = notificationDelays.find(
         item => item?.type === notificationType
@@ -35,108 +15,59 @@ const getNotificationDelay = (user, notificationType) => {
     return setting?.delay ?? DEFAULT_NOTIFICATION_DELAY
 }
 
-// Формування індексу онлайн-користувачів за User._id.
+// Формування єдиного індексу онлайн-користувачів.
+//
+// Порядок userIds є спільним для всіх рядків матриць доступу.
+// Він не залежить від порядку користувачів у userList окремих об'єктів.
 const indexOnlineUsers = (onlineUsers, notificationType) => {
 
-    const result = new Map()
+    const userIds = []
+    const userDelays = []
+    const userIndexById = new Map()
 
     for (const user of onlineUsers ?? []) {
 
-        if (!user?._id || result.has(user._id)) {
+        if (!user?._id || userIndexById.has(user._id)) {
             continue
         }
 
-        result.set(
-            user._id,
-            {
-                _id: user._id,
-                delay: getNotificationDelay(user, notificationType)
-            }
+        const index = userIds.length
+
+        userIndexById.set(user._id, index)
+
+        userIds.push(user._id)
+        userDelays.push(
+            getNotificationDelay(user, notificationType)
         )
     }
-    return result
-}
 
-// Перетин доступів батьківського та поточного об'єктів.
-const intersectAccess = (parentIds, currentIds) => {
-
-    const result = new Set()
-
-    for (const userId of currentIds) {
-
-        if (parentIds.has(userId)) {
-            result.add(userId)
-        }
+    return {
+        userIds,
+        userDelays: Float64Array.from(userDelays),
+        userIndexById
     }
-
-    // GPU
-    // and (array and array (поелементно)) (parentIds and currentIds) = result
-
-    return result
 }
 
-// Основний метод відбору отримувачів.
-const selectActivityNotificationRecipients = ({
+// Формування лінійного представлення дерева.
+//
+// До кожного проєкту додається окремий вузол.
+// Кореневі активності посилаються на нього через parentIndex.
+//
+// Усі вкладені активності посилаються на індекс батьківської
+// активності. Таким чином зберігається весь ланцюг предків.
+const collectAccessNodes = ({
     trees,
     byField,
-    onlineUsers,
-    conditionResult,
-    now,
-    period,
-    notificationType
+    objectIndex,
+    objectCount
 }) => {
 
-    if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
-        throw new TypeError('now must be a valid Date.')
-    }
+    const nodes = []
+    const activityNodeIndices = new Int32Array(objectCount)
 
-    const {
-        objectIds,
-        conditions,
-        eventTimes
-    } = conditionResult
+    activityNodeIndices.fill(-1)
 
-    if (
-        !Array.isArray(objectIds) ||
-        !ArrayBuffer.isView(conditions) ||
-        !Array.isArray(eventTimes) ||
-        objectIds.length !== conditions.length ||
-        objectIds.length !== eventTimes.length
-    ) {
-        throw new TypeError(
-            'Invalid conditionResult arrays.'
-        )
-    }
-
-    // 1. Індексуємо результати перевірок.
-
-    const objectIndex = new Map()
-
-    for (let i = 0; i < objectIds.length; i++) {
-
-        const objectId = objectIds[i]
-
-        if (conditions[i] !== 0 && conditions[i] !== 1) {
-            throw new TypeError(
-                `Invalid condition value at index ${i}.`
-            )
-        }
-
-        objectIndex.set(objectId, i)
-    }
-
-    // 2. Індексуємо онлайн-користувачів.
-
-    const onlineUsersById = indexOnlineUsers(onlineUsers, notificationType)
-
-    // 3. Готуємо результат.
-    // Кожен рядок відповідає одному objectId.
-
-    const recipientUserIds = objectIds.map(() => [])
     const processedActivityIds = new Set()
-    const nowTime = now.getTime()
-
-    // 4. Обхід проєктів та дерев активностей.
 
     for (let p = 0; p < trees.length; p++) {
 
@@ -145,27 +76,31 @@ const selectActivityNotificationRecipients = ({
             continue
         }
 
-        const roots = project[byField] 
-        if (roots === undefined || roots === null || roots == []) {
+        const roots = project[byField]
+
+        if (
+            !Array.isArray(roots) ||
+            roots.length === 0
+        ) {
             continue
         }
 
-        // Доступ до проєкту є обов'язковою
-        // передумовою доступу до всіх його активностей.
+        // Додаємо проєкт як батьківський вузол.
+        const projectNodeIndex = nodes.length
 
-        const rootUserIds = getAccessibleUserIds( // GPU is used in here
-            project.userList,
-            `project ${project._id}.userList`
-        )
+        nodes.push({
+            parentIndex: -1,
+            userList: project.userList ?? [],
+            deleted: false
+        })
 
         const stack = []
 
         // DFS зі збереженням початкового порядку.
-
         for (let i = roots.length - 1; i >= 0; i--) {
             stack.push({
                 activity: roots[i],
-                parentUserIds: rootUserIds // ERROR: activities can have nested activities! Whole chain required
+                parentIndex: projectNodeIndex
             })
         }
 
@@ -173,82 +108,33 @@ const selectActivityNotificationRecipients = ({
 
             const {
                 activity,
-                parentUserIds
+                parentIndex
             } = stack.pop()
 
             const activityId = activity._id
-
             processedActivityIds.add(activityId)
+            const activityIndex = objectIndex.get(activityId)
+            const activityNodeIndex = nodes.length
 
-            // Визначаємо, чи має користувач доступ
-            // одночасно до всіх батьківських об'єктів
-            // і до поточної активності.
+            nodes.push({
+                parentIndex,
+                userList: activity.userList ?? [],
+                deleted: activity.deleted === true
+            })
 
-            let effectiveUserIds = new Set()
-
-            if (activity.deleted !== true) {
-
-                const ownUserIds = getAccessibleUserIds( // GPU is used in here
-                    activity.userList,
-                    `activity ${activityId}.userList`
-                )
-
-                effectiveUserIds = intersectAccess( // GPU is used in here
-                    parentUserIds,
-                    ownUserIds
-                )
-
+            if (activityIndex !== undefined) {
+                activityNodeIndices[activityIndex] =
+                    activityNodeIndex
             }
 
-            // 5. Перевіряємо результат умови.
-
-            const index = objectIndex.get(activityId)
-
-            if (conditions[index] === 1) {
-
-                const nextStartTime = eventTimes[index]
-
-                const diffMinutes = (nextStartTime - nowTime) / MINUTE_MS
-
-                // GPU
-                // (1) reduce (array - val) ( nextStartTime - nowTime ) = diff
-                // (2) divide (array - val) ( diff / MINUTE_MS ) = diffMinutes
-
-                // 6. Застосовуємо персональні налаштування.
-                if (diffMinutes >= 0) {
-                    // (3) less than (array - value) ( diffMinutes < 0 )
-                    // (4) -> !(3)
-
-                    for (const userId of effectiveUserIds) {
-
-                        const user = onlineUsersById.get(userId)
-                        if (!user) {
-                            continue
-                        }
-                        // (5) has (array has value) (onlineUsersById has userId)
-
-                        const shouldNotify =
-                            diffMinutes > user.delay - period &&
-                            diffMinutes <= user.delay
-                        // (6) reduce (array - val) (effectiveUserIds[].delay - val)
-                        // (7) bigger than (array > array (поелементно)) (diffMinutes > (6) )
-                        // (8) bigger than (array > array (поелементно)) (diffMinutes > effectiveUserIds[].delay)
-                        // (9) invert (array) ( (8) )
-                        // (9) and (array and array (поелементно)) ( (7) and (9) ) = shouldNotify[]
-
-                        if (shouldNotify) {
-                            recipientUserIds[index].push(userId)
-                        }
-                    }
-                }
-            }
-
-            // 7. Передаємо дітям лише тих користувачів,
-            // які мають доступ до всього поточного шляху.
+            // Навіть якщо активність видалена, її діти
+            // залишаються в дереві. Власна маска доступу
+            // такого вузла буде нульовою, тому доступ
+            // до всіх його нащадків також буде нульовим.
 
             const children = activity.activities
 
-            if (children === undefined || children === null) {
+            if (!Array.isArray(children)) {
                 continue
             }
 
@@ -256,27 +142,489 @@ const selectActivityNotificationRecipients = ({
 
                 stack.push({
                     activity: children[i],
-                    parentUserIds: effectiveUserIds
+                    parentIndex: activityNodeIndex
                 })
             }
         }
     }
 
-    // Перевіряємо, що кожен результат має відповідний
-    // об'єкт у вхідних деревах.
-
-    if (processedActivityIds.size !== objectIds.length) {
+    // Перевіряємо відповідність дерева та conditionResult.
+    if (processedActivityIds.size !== objectCount) {
         throw new Error(
             'Condition result and activity tree sizes do not match.'
         )
     }
+    for (let i = 0; i < activityNodeIndices.length; i++) {
+        if (activityNodeIndices[i] < 0) {
+            throw new Error(
+                `Activity node not found for condition result index ${i}.`
+            )
+        }
+    }
+
+    return {
+        nodes,
+        activityNodeIndices
+    }
+}
+
+// Формування матриці власних доступів.
+//
+// Рядок - вузол дерева.
+// Стовпець - онлайн-користувач.
+//
+//  0  - access >= 0
+// -1  - користувача немає в userList або access < 0
+//
+// Рядки користувачів зіставляються через userIndexById.
+// Тому початковий порядок userList не має значення.
+const prepareOwnAccessMatrix = (
+    nodes,
+    userCount,
+    userIndexById
+) => {
+
+    const values = new Int32Array(nodes.length * userCount)
+    values.fill(-1)
+
+    for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex++) {
+
+        const node = nodes[nodeIndex]
+        if (node.deleted === true) {
+            continue
+        }
+
+        const userList = node.userList
+        if (!Array.isArray(userList)) {
+            continue
+        }
+
+        for (let i = 0; i < userList.length; i++) {
+
+            const entry = userList[i]
+            const userIndex = userIndexById.get(entry.id)
+            if (userIndex === undefined) {
+                continue
+            }
+
+            if (entry.access >= 0) {
+                values[nodeIndex * userCount + userIndex] = 0
+            }
+        }
+    }
+    return values
+}
+
+// Основний метод відбору отримувачів.
+//
+// Вхідні eventTimes та conditions відповідають objectIds.
+// GPU повертає матрицю [objectCount, onlineUserCount].
+//
+// Після цього JS відновлює User._id за індексами стовпців.
+const selectActivityNotificationRecipientsGPU = async ({
+    trees,
+    byField,
+    onlineUsers,
+    conditionResult,
+    now,
+    period,
+    notificationType
+}, callGPU) => {
+
+    const {
+        objectIds,
+        conditions,
+        eventTimes
+    } = conditionResult
+
+    // 1. Індексуємо результати перевірок
+
+    const objectIndex = new Map()
+
+    for (let i = 0; i < objectIds.length; i++) {
+        objectIndex.set(objectIds[i], i)
+    }
+
+    // 2. Формуємо єдиний порядок онлайн-користувачів
+
+    const {
+        userIds,
+        userDelays,
+        userIndexById
+    } = indexOnlineUsers(
+        onlineUsers,
+        notificationType
+    )
+
+    const objectCount = objectIds.length
+    const userCount = userIds.length
+
+    // Кінцевий результат
+    // На кожен об'єкт буде окремий список User._id
+    const recipientUserIds = objectIds.map(() => [])
+
+    // 3. дерева -> масив
+
+    const {
+        nodes,
+        activityNodeIndices
+    } = collectAccessNodes({
+        trees,
+        byField,
+        objectIndex,
+        objectCount
+    })
+
+    const nodeCount = nodes.length
+
+    // Якщо немає онлайн-користувачів або вузлів,
+    // обчислення доступів та отримувачів не потрібне.
+    if (userCount === 0 || objectCount === 0) {
+        return {
+            objectIds: [...objectIds],
+            recipientUserIds
+        }
+    }
+
+    // 4. Готуємо матрицю власних доступів.
+    //
+    // На цьому етапі всі масиви вже вирівняні
+    // за єдиним порядком онлайн-користувачів.
+
+    const ownAccessValues = prepareOwnAccessMatrix(
+        nodes,
+        userCount,
+        userIndexById
+    )
+
+    const parentIndices = Int32Array.from(
+        nodes,
+        node => node.parentIndex
+    )
+
+    // 5. GPU: визначення власного доступу та
+    // перетин доступів усього ланцюга предків.
+    //
+    // (1) less: ownAccessValues < 0
+    //
+    // (2) invert: !(1) = ownAccess
+    //
+    // (3) ancestorAccess: ownAccess поточного вузла  AND  ownAccess кожного його предка.
+    //
+    // ancestorAccess отримує:
+    // - власну маску доступу всіх вузлів;
+    // - parentIndices;
+    // - кількість вузлів;
+    // - кількість користувачів.
+    //
+    // Один work-item обробляє одну пару
+    // "вузол - користувач" і проходить її parentIndices
+    // до кореня.
+
+    const accessInputsGPU = [
+        {
+            data: ownAccessValues,
+            type: "array",
+            valueType: "int32"
+        },
+        {
+            data: parentIndices,
+            type: "array",
+            valueType: "int32"
+        },
+        {
+            data: 0,
+            type: "val",
+            valueType: "int32"
+        },
+        {
+            data: nodeCount,
+            type: "val",
+            valueType: "int32"
+        },
+        {
+            data: userCount,
+            type: "val",
+            valueType: "int32"
+        }
+    ]
+
+    const accessInstructionsGPU = [
+        {
+            // (1) less: access < 0
+            operation: "less",
+            input: [[0,0], [0,2]],
+            outputType: "array",
+            outputValueType: "boolean"
+        },
+        {
+            // (2) invert: access >= 0
+            operation: "invert",
+            input: [[1,-1]],
+            outputType: "array",
+            outputValueType: "boolean"
+        },
+        {
+            // (3) ancestorAccess:
+            // перетин власного доступу з усіма предками.
+            operation: "ancestorAccess",
+            input: [
+                [1,-1],
+                [0,1],
+                [0,3],
+                [0,4]
+            ],
+            outputType: "array",
+            outputValueType: "boolean"
+        }
+    ]
+
+    const accessResultGPU = {
+        index: 2,
+        type: "array",
+        valueType: "boolean",
+        details: {
+            d: 2,
+            rows: nodeCount,
+            columns: userCount
+        }
+    }
+
+    const effectiveAccessMatrix = await callGPU({
+        inputs: accessInputsGPU,
+        instructions: accessInstructionsGPU,
+        result: accessResultGPU
+    })
+
+    // 6. Формуємо масиви для всіх пар
+    // "активність - онлайн-користувач"
+    //
+    // Всі масиви мають однакову довжину: objectCount * userCount
+    //
+    // Порядок:
+    // activity 0: user 0, user 1, ... user U-1
+    // activity 1: user 0, user 1, ... user U-1
+    // ...
+
+    const pairCount = objectCount * userCount
+    const pairEventTimes = new Float64Array(pairCount)
+    const pairDelays = new Float64Array(pairCount)
+    const pairConditions = new Uint8Array(pairCount)
+    const pairAccess = new Uint8Array(pairCount)
+
+    for (let i = 0; i < objectCount; i++) {
+
+        const eventTime = eventTimes[i] ?? 0
+        const condition = conditions[i]
+
+        const nodeIndex = activityNodeIndices[i]
+
+        for (let u = 0; u < userCount; u++) {
+
+            const pairIndex = i * userCount + u
+
+            pairEventTimes[pairIndex] = eventTime
+            pairDelays[pairIndex] = userDelays[u]
+            pairConditions[pairIndex] = condition
+            pairAccess[pairIndex] =
+                effectiveAccessMatrix[
+                    nodeIndex * userCount + u
+                ]
+        }
+    }
+
+    // 7. GPU: персональні часові обмеження та
+    // остаточна перевірка доступу.
+    //
+    // (1) subtract: eventTimes - nowTime = diff
+    //
+    // (2) divide: diff / MINUTE_MS = diffMinutes
+    //
+    // (3) less: diffMinutes < 0
+    //
+    // (4) invert: diffMinutes >= 0
+    //
+    // (5) subtract: userDelays - period = lowerBounds
+    //
+    // (6) bigger: diffMinutes > lowerBounds
+    //
+    // (7) bigger: diffMinutes > userDelays
+    //
+    // (8) invert: diffMinutes <= userDelays
+    //
+    // (9) and: (6) && (8) = personalTimeConditions
+    //
+    // (10) and: (4) && (9)
+    //
+    // (11) and: (10) && conditions
+    //
+    // (12) and: (11) && effectiveAccess = recipientMatrix
+
+    const inputsGPU = [
+        {
+            data: pairEventTimes,
+            type: "array",
+            valueType: "float64"
+        },
+        {
+            data: now.getTime(),
+            type: "val",
+            valueType: "float64"
+        },
+        {
+            data: MINUTE_MS,
+            type: "val",
+            valueType: "float64"
+        },
+        {
+            data: pairDelays,
+            type: "array",
+            valueType: "float64"
+        },
+        {
+            data: period,
+            type: "val",
+            valueType: "float64"
+        },
+        {
+            data: pairConditions,
+            type: "array",
+            valueType: "boolean"
+        },
+        {
+            data: pairAccess,
+            type: "array",
+            valueType: "boolean"
+        }
+    ]
+
+    const instructionsGPU = [
+        {
+            // (1) subtract: eventTime - nowTime
+            operation: "subtract",
+            input: [[0,0], [0,1]],
+            outputType: "array",
+            outputValueType: "float64"
+        },
+        {
+            // (2) divide: diff / MINUTE_MS
+            operation: "divide",
+            input: [[1,-1], [0,2]],
+            outputType: "array",
+            outputValueType: "float64"
+        },
+        {
+            // (3) less: diffMinutes < 0
+            operation: "less",
+            input: [[1,-1], [0,1]],
+            outputType: "array",
+            outputValueType: "boolean"
+        },
+        {
+            // (4) invert: diffMinutes >= 0
+            operation: "invert",
+            input: [[1,-1]],
+            outputType: "array",
+            outputValueType: "boolean"
+        },
+        {
+            // (5) subtract: userDelay - period
+            operation: "subtract",
+            input: [[0,3], [0,4]],
+            outputType: "array",
+            outputValueType: "float64"
+        },
+        {
+            // (6) bigger: diffMinutes > lowerBound
+            operation: "bigger",
+            input: [[1,-4], [1,-1]],
+            outputType: "array",
+            outputValueType: "boolean"
+        },
+        {
+            // (7) bigger: diffMinutes > userDelay
+            operation: "bigger",
+            input: [[1,-5], [0,3]],
+            outputType: "array",
+            outputValueType: "boolean"
+        },
+        {
+            // (8) invert: diffMinutes <= userDelay
+            operation: "invert",
+            input: [[1,-1]],
+            outputType: "array",
+            outputValueType: "boolean"
+        },
+        {
+            // (9) and: обидві межі персонального інтервалу
+            operation: "and",
+            input: [[1,-3], [1,-1]],
+            outputType: "array",
+            outputValueType: "boolean"
+        },
+        {
+            // (10) and: час до події не від'ємний
+            operation: "and",
+            input: [[1,3], [1,-1]],
+            outputType: "array",
+            outputValueType: "boolean"
+        },
+        {
+            // (11) and: виконується загальна умова події
+            operation: "and",
+            input: [[1,-1], [0,5]],
+            outputType: "array",
+            outputValueType: "boolean"
+        },
+        {
+            // (12) and: користувач має доступ
+            operation: "and",
+            input: [[1,-1], [0,6]],
+            outputType: "array",
+            outputValueType: "boolean"
+        }
+    ]
+
+    const resultGPU = {
+        index: 11,
+        type: "array",
+        valueType: "boolean",
+        details: {
+            d: 2,
+            rows: objectCount,
+            columns: userCount
+        }
+    }
+
+    const recipientMatrix = await callGPU({
+        inputs: inputsGPU,
+        instructions: instructionsGPU,
+        result: resultGPU
+    })
+
+    // 8. Відновлюємо User._id за індексами стовпців.
+    //
+    // recipientMatrix має розмірність [objectCount, userCount]
+    // і зберігається у лінійному row-major порядку.
+
+    for (let i = 0; i < objectCount; i++) {
+
+        for (let u = 0; u < userCount; u++) {
+
+            const pairIndex = i * userCount + u
+
+            if (recipientMatrix[pairIndex] !== 0) {
+                recipientUserIds[i].push(userIds[u])
+            }
+        }
+    }
 
     return {
         objectIds: [...objectIds],
-        recipientUserIds // тепер тут буде масив не тільки тих кому треба, а всіх з [0 - не треба, 1 - треба]
+        recipientUserIds
     }
 }
 
 module.exports = {
-    selectActivityNotificationRecipients
+    selectActivityNotificationRecipientsGPU
 }

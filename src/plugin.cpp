@@ -118,6 +118,15 @@ Value TestPrepareInput(const CallbackInfo& info) {
         return result;
     }
 
+    if (prepared.arrays.empty()) {
+        Error::New(
+            env,
+            "No prepared arrays found."
+        ).ThrowAsJavaScriptException();
+
+        return env.Null();
+    }
+
     const PreparedArray& preparedArray = prepared.arrays.front();
 
     // Повертаємо інформацію про всі підготовлені масиви.
@@ -141,15 +150,12 @@ Value TestPrepareInput(const CallbackInfo& info) {
             case GpuValueType::Int32:
                 typeName = "int32";
                 break;
-            // case GpuValueType::Int64:
-            //     typeName = "int64";
-            //     break;
-            // case GpuValueType::Float32:
-            //     typeName = "float32";
-            //     break;
-            // case GpuValueType::Float64:
-            //     typeName = "float64";
-            //     break;
+            case GpuValueType::Int64:
+                typeName = "int64";
+                break;
+            case GpuValueType::Float32:
+                typeName = "float32";
+                break;
             case GpuValueType::Boolean:
                 typeName = "boolean";
                 break;
@@ -232,15 +238,6 @@ Value TestPrepareInput(const CallbackInfo& info) {
         )
     );
 
-    if (prepared.arrays.empty()) {
-        Error::New(
-            env,
-            "No prepared arrays found."
-        ).ThrowAsJavaScriptException();
-
-        return env.Null();
-    }
-
     // Діагностично декодуємо підготовлені значення.
     switch (preparedArray.valueType) {
         // Int32: чотири байти на елемент.
@@ -270,6 +267,85 @@ Value TestPrepareInput(const CallbackInfo& info) {
             }
 
             result.Set("valueType", String::New(env, "int32"));
+            result.Set("values", values);
+
+            break;
+        }
+        // Int64: вісім байтів на елемент.
+        case GpuValueType::Int64: {
+
+            const size_t expectedBytes =
+                prepared.elementCount * sizeof(int64_t);
+
+            if (preparedArray.valueBytes.size() != expectedBytes) {
+                Error::New(
+                    env,
+                    "Invalid Int64 data size."
+                ).ThrowAsJavaScriptException();
+                return env.Null();
+            }
+
+            Array values = Array::New(
+                env,
+                prepared.elementCount
+            );
+
+            for (size_t i = 0; i < prepared.elementCount; ++i) {
+
+                int64_t value = 0;
+
+                memcpy(
+                    &value,
+                    preparedArray.valueBytes.data() + i * sizeof(int64_t),
+                    sizeof(int64_t)
+                );
+
+                values.Set(
+                    static_cast<uint32_t>(i),
+                    BigInt::New(env, value)
+                );
+            }
+
+            result.Set("valueType", String::New(env, "int64"));
+            result.Set("values", values);
+
+            break;
+        }
+        // Float32: чотири байти на елемент.
+        case GpuValueType::Float32: {
+
+            const size_t expectedBytes = prepared.elementCount * sizeof(float);
+
+            if (preparedArray.valueBytes.size() != expectedBytes) {
+                Error::New(
+                    env,
+                    "Invalid Float32 data size."
+                ).ThrowAsJavaScriptException();
+                return env.Null();
+            }
+
+            Array values = Array::New(
+                env,
+                prepared.elementCount
+            );
+
+            for (size_t i = 0; i < prepared.elementCount; ++i) {
+
+                float value = 0.0f;
+
+                memcpy(
+                    &value,
+                    preparedArray.valueBytes.data() + i * sizeof(float),
+                    sizeof(float)
+                );
+
+                values.Set(
+                    static_cast<uint32_t>(i),
+                    Number::New(env, static_cast<double>(value))
+                );
+            }
+
+            result.Set("valueType", String::New(env, "float32"));
             result.Set("values", values);
 
             break;
@@ -460,12 +536,10 @@ Value TestRestoreInput(const CallbackInfo& info) {
             "status",
             Number::New(env, static_cast<int>(status))
         );
-
         response.Set(
             "error",
             error.empty() ? env.Null() : String::New(env, error)
         );
-
         response.Set("output", output);
 
         return response;
@@ -549,11 +623,16 @@ Value TestRestoreInput(const CallbackInfo& info) {
             );
         }
 
-        const string typeName =
-            resultObject.Get("valueType").As<String>().Utf8Value();
+        const string typeName = resultObject.Get("valueType").As<String>().Utf8Value();
 
         if (typeName == "int32") {
             result.valueType = GpuValueType::Int32;
+        }
+        else if (typeName == "int64") {
+            result.valueType = GpuValueType::Int64;
+        }
+        else if (typeName == "float32") {
+            result.valueType = GpuValueType::Float32;
         }
         else if (typeName == "boolean") {
             result.valueType = GpuValueType::Boolean;
@@ -561,14 +640,10 @@ Value TestRestoreInput(const CallbackInfo& info) {
         else if (typeName == "string") {
             result.valueType = GpuValueType::String;
         }
-        else if (
-            typeName == "int64" ||
-            typeName == "float32" ||
-            typeName == "float64"
-        ) {
+        else if (typeName == "float64") {
             return makeResponse(
                 FormatterStatus::NotImplemented,
-                "This result value type is not implemented yet.",
+                "Float64 is not supported.",
                 env.Null()
             );
         }
@@ -589,7 +664,6 @@ Value TestRestoreInput(const CallbackInfo& info) {
         // 4. Кодуємо значення відповідно до оголошеного типу.
 
         switch (result.valueType) {
-
             case GpuValueType::Int32: {
 
                 if (count > numeric_limits<size_t>::max() / sizeof(int32_t)) {
@@ -640,7 +714,101 @@ Value TestRestoreInput(const CallbackInfo& info) {
 
                 break;
             }
+            case GpuValueType::Int64: {
 
+                if (count > numeric_limits<size_t>::max() / sizeof(int64_t)) {
+                    return makeResponse(
+                        FormatterStatus::InvalidInput,
+                        "Result is too large.",
+                        env.Null()
+                    );
+                }
+
+                result.valueBytes.resize(count * sizeof(int64_t));
+
+                for (size_t i = 0; i < count; ++i) {
+
+                    Value item = values.Get(static_cast<uint32_t>(i));
+
+                    if (!item.IsBigInt()) {
+                        return makeResponse(
+                            FormatterStatus::InvalidValue,
+                            "Expected Int64 value at index " + to_string(i) + ".",
+                            env.Null()
+                        );
+                    }
+
+                    bool lossless = false;
+
+                    const int64_t value =
+                        item.As<BigInt>().Int64Value(&lossless);
+
+                    if (!lossless) {
+                        return makeResponse(
+                            FormatterStatus::InvalidValue,
+                            "Invalid Int64 value at index " + to_string(i) + ".",
+                            env.Null()
+                        );
+                    }
+
+                    memcpy(
+                        result.valueBytes.data() + i * sizeof(int64_t),
+                        &value,
+                        sizeof(int64_t)
+                    );
+                }
+
+                break;
+            }
+            case GpuValueType::Float32: {
+
+                if (count > numeric_limits<size_t>::max() / sizeof(float)) {
+                    return makeResponse(
+                        FormatterStatus::InvalidInput,
+                        "Result is too large.",
+                        env.Null()
+                    );
+                }
+
+                result.valueBytes.resize(count * sizeof(float));
+
+                for (size_t i = 0; i < count; ++i) {
+
+                    Value item = values.Get(static_cast<uint32_t>(i));
+
+                    if (!item.IsNumber()) {
+                        return makeResponse(
+                            FormatterStatus::InvalidValue,
+                            "Expected Float32 value at index " + to_string(i) + ".",
+                            env.Null()
+                        );
+                    }
+
+                    const double number = item.As<Number>().DoubleValue();
+
+                    if (
+                        !isfinite(number) ||
+                        number < -numeric_limits<float>::max() ||
+                        number > numeric_limits<float>::max()
+                    ) {
+                        return makeResponse(
+                            FormatterStatus::InvalidValue,
+                            "Invalid Float32 value at index " + to_string(i) + ".",
+                            env.Null()
+                        );
+                    }
+
+                    const float value = static_cast<float>(number);
+
+                    memcpy(
+                        result.valueBytes.data() + i * sizeof(float),
+                        &value,
+                        sizeof(float)
+                    );
+                }
+
+                break;
+            }
             case GpuValueType::Boolean: {
 
                 result.valueBytes.reserve(count);
@@ -664,7 +832,6 @@ Value TestRestoreInput(const CallbackInfo& info) {
 
                 break;
             }
-
             case GpuValueType::String: {
 
                 result.stringOffsets.reserve(count + 1);
@@ -703,9 +870,7 @@ Value TestRestoreInput(const CallbackInfo& info) {
 
                 break;
             }
-
             default: {
-
                 return makeResponse(
                     FormatterStatus::NotImplemented,
                     "Unsupported result value type.",

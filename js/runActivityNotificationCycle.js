@@ -76,15 +76,17 @@ const runActivityNotificationCycle = async ({
         // 4. Визначаємо потенційних отримувачів.
         // це друга GPU операція
 
-        const recipientSelection = selectActivityNotificationRecipients({
-            trees,
-            byField,
-            onlineUsers,
-            conditionResult,
-            now,
-            period,
-            notificationType: notificationType.type
-        })
+        const recipientSelection = await selectActivityNotificationRecipientsGPU({
+                trees,
+                byField,
+                onlineUsers,
+                conditionResult,
+                now,
+                period,
+                notificationType: notificationType.type
+            },
+            callGPU
+        )
 
         // 5. Порівнюємо поточний стан.
         //

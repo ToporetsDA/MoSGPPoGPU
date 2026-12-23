@@ -619,4 +619,62 @@ assert.deepEqual(
 
 console.log('String tree formatting successful.')
 
+// Тест 17. Int64.
+
+const int64Values = [
+    1735000000000n,
+    1735000300000n,
+    0n
+]
+
+const int64Result = native.testPrepareInput({
+    operation: 'test',
+    structure: 'val',
+    details: {
+        nodeType: 'int64'
+    },
+    input: int64Values
+})
+
+assert.equal(int64Result.status, 0)
+assert.equal(int64Result.valueType, 'int64')
+assert.equal(int64Result.elementCount, 3)
+assert.equal(int64Result.byteLength, 24)
+
+assert.deepEqual(
+    Array.from(int64Result.values),
+    int64Values
+)
+
+console.log('Int64 formatting successful.')
+
+// Тест 18. Float32.
+
+const float32Values = [
+    0.1,
+    5.25,
+    15.75
+]
+
+const float32Result = native.testPrepareInput({
+    operation: 'test',
+    structure: 'val',
+    details: {
+        nodeType: 'float32'
+    },
+    input: float32Values
+})
+
+assert.equal(float32Result.status, 0)
+assert.equal(float32Result.valueType, 'float32')
+assert.equal(float32Result.elementCount, 3)
+assert.equal(float32Result.byteLength, 12)
+
+assert.deepEqual(
+    Array.from(float32Result.values),
+    float32Values.map(Math.fround)
+)
+
+console.log('Float32 formatting successful.')
+
 console.log('\nAll InputFormatter tests passed.')
