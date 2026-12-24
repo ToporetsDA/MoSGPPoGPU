@@ -1,14 +1,11 @@
 const { compareOnlineUserSnapshot } = require('./notifications/compareOnlineUserSnapshot')
 const { runActivityNotificationCycle } = require('./runActivityNotificationCycle')
-
 const {
     evaluateActivityStartConditionsCPU
 } = require('./cpu/evaluateActivityStartConditions')
-
 const {
     evaluateActivityStartConditionsGPU
 } = require('./notifications/typeSpecific/evaluateActivityStartConditions')
-
 const {
     createActivityStartFingerprint
 } = require('./notifications/typeSpecific/createActivityStartFingerprint')
@@ -51,12 +48,10 @@ const handleNotifications = async ({
     now = new Date(),
     period = 5,
 
-    // Якщо callGPU не передано, використовується CPU checker.
-    // У GPU-режимі ця функція передається до runActivityNotificationCycle
-    // для подальшого виклику GPU-селектора отримувачів.
-    callGPU = null,
+    onLogin = false,
+    callGPU = null, // if (!callGPU) then use CPU checker
 
-    onLogin = false
+    onTiming = null
 }) => {
 
     if (!(clients instanceof Map)) {
@@ -160,7 +155,9 @@ const handleNotifications = async ({
 
         // runActivityNotificationCycle має передати callGPU
         // до selectActivityNotificationRecipientsGPU.
-        callGPU
+        callGPU,
+
+        onTiming
     })
 
     // 7. Оновлюємо знімки лише після успішного завершення циклу.

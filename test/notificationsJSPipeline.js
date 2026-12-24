@@ -6,6 +6,8 @@ const native = require('../build/Release/gpu_native.node')
 
 const { handleNotifications } = require('../js/handleNotifications')
 
+const { performance } = require('node:perf_hooks')
+
 const kernelPath = path.resolve(
     __dirname,
     '../kernels/compute.cl'
@@ -113,6 +115,8 @@ const createFixture = () => {
 // Запуск повного конвеєра сповіщень.
 const runPipeline = async ({ callGPU = null } = {}) => {
 
+    const timings = []
+    
     const fixture = createFixture()
 
     const result = await handleNotifications({
@@ -143,12 +147,15 @@ const runPipeline = async ({ callGPU = null } = {}) => {
 
         // null — CPU-режим.
         // function — GPU-режим.
-        callGPU
+        callGPU,
+
+        onTiming: timing => timings.push(timing),
     })
 
     return {
         result,
-        state: fixture.state
+        state: fixture.state,
+        timings
     }
 }
 
@@ -191,7 +198,9 @@ const main = async () => {
 
     console.log('\n--- CPU notification pipeline ---')
 
+    const cpuStart = performance.now()
     const cpuRun = await runPipeline()
+    const cpuTotalTime = performance.now() - cpuStart
 
     const expectedDispatchMatrix = {
     notificationTypes: ['activityStartsSoon'],
@@ -246,9 +255,11 @@ const main = async () => {
 
         const executedTasks = []
 
+        const gpuStart = performance.now()
         const gpuRun = await runPipeline({
             callGPU: createNativeCallGPU(executedTasks)
         })
+        const gpuTotalTime = performance.now() - gpuStart
 
         // ========================================
         // 4. Перевірка фактичних GPU-результатів
@@ -279,6 +290,11 @@ const main = async () => {
         console.log('GPU notification pipeline passed.')
         console.log('ComputeTasks executed:', executedTasks.length)
         console.log('Dispatch matrix validated.')
+
+        console.log(`Total pipeline CPU: ${cpuTotalTime.toFixed(3)} ms`)
+        console.table(cpuRun.timings)
+        console.log(`Total pipeline GPU: ${gpuTotalTime.toFixed(3)} ms`)
+        console.table(gpuRun.timings)
 
     }
     finally {

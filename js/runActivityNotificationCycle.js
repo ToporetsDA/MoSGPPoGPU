@@ -12,6 +12,8 @@ const {
 const { applyNotificationMatrix } = require('./notifications/notificationBuffer')
 const { buildNotificationDispatchMatrix } = require('./notifications/buildNotificationDispatchMatrix')
 
+const { performance } = require('node:perf_hooks')
+
 // Один повний цикл перевірки сповіщень
 const runActivityNotificationCycle = async ({
     notificationTypes,
@@ -19,7 +21,6 @@ const runActivityNotificationCycle = async ({
     trees,
     byField,
     searchByField,
-
     onlineUsers,
 
     now,
@@ -29,8 +30,9 @@ const runActivityNotificationCycle = async ({
     previousMatrices,
 
     onLogin = false,
+    callGPU = null,
 
-    callGPU = null
+    onTiming = null
 }) => {
 
     if (!(previousMatrices instanceof Map)) {
@@ -51,6 +53,8 @@ const runActivityNotificationCycle = async ({
         // 2. Перевіряємо умови на CPU.
         // це перша дія, яка передається на GPU
 
+        const checkerStart = performance.now()
+
         const conditionResult = await notificationType.checker(
             objects,
             {
@@ -58,6 +62,15 @@ const runActivityNotificationCycle = async ({
                 now
             }
         )
+
+        const checkerTime = performance.now() - checkerStart
+
+        onTiming?.({
+            stage: 'conditionChecker',
+            mode: callGPU ? 'GPU' : 'CPU',
+            notificationType: notificationType.type,
+            durationMs: checkerTime
+        })
 
         // 3. Формуємо поточну матрицю та відбитки.
         // це результати першої GPU операції
@@ -77,6 +90,8 @@ const runActivityNotificationCycle = async ({
 
         // 4. Визначаємо потенційних отримувачів.
         // це друга GPU операція
+
+        const recipientSelectionStart = performance.now()
 
         let recipientSelection
 
@@ -105,6 +120,16 @@ const runActivityNotificationCycle = async ({
                 notificationType: notificationType.type
             })
         }
+
+        const recipientSelectionTime =
+            performance.now() - recipientSelectionStart
+
+        onTiming?.({
+            stage: 'recipientSelection',
+            mode: callGPU ? 'GPU' : 'CPU',
+            notificationType: notificationType.type,
+            durationMs: recipientSelectionTime
+        })
 
         // 5. Порівнюємо поточний стан.
         //
