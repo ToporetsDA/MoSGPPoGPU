@@ -2,90 +2,106 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 #include <string>
+#include <vector>
+#include <napi.h>
 
 using namespace std;
+using namespace Napi;
 
-// input type
-enum class DataStructure {
+// Тип вхідних даних або результату: скаляр чи масив.
+enum class ComputeDataType : uint8_t {
     Val,
-    Array,
-    Tree
+    Array
 };
 
-// resulting type
-enum class GpuValueType {
+// Тип значень для передавання в OpenCL.
+enum class GpuValueType : uint8_t {
     Int32,
     Int64,
     Float32,
-    Float64,
     Boolean,
     String
 };
 
-// Позиція вузла у початковому дереві.
-struct TreeNodePosition {
-    uint32_t rootIndex = 0;
-    int32_t parentIndex = -1;
-    int32_t childIndex = -1;
-};
-
-// Один типізований масив підготовлених даних.
-// Один типізований масив результатів обчислення.
-struct PreparedArray {
-
-    // Назва поля початкових об'єктів.
-    // Для структури val використовується "input".
-    string name;
+// Підготовлений бінарний буфер.
+struct PreparedBuffer {
 
     GpuValueType valueType = GpuValueType::Int32;
+
+    size_t elementCount = 0;
 
     vector<uint8_t> valueBytes;
     vector<size_t> stringOffsets;
 };
 
+// Початковий вхід ComputeTask.
+struct PreparedInput {
 
-// Підготовлені дані для GPU.
-struct PreparedData {
+    ComputeDataType type = ComputeDataType::Array;
 
-    DataStructure structure = DataStructure::Val;
+    PreparedBuffer data;
+};
 
-    // Назва обчислювальної операції.
+// Простір посилання на операнд.
+enum class OperandSpace : uint8_t {
+    Input = 0,
+    InstructionOutput = 1
+};
+
+// Посилання на початковий вхід або результат інструкції.
+struct PreparedOperand {
+
+    OperandSpace space = OperandSpace::Input;
+
+    // Для Input — індекс початкового входу.
+    // Для InstructionOutput — абсолютний або відносний індекс.
+    int32_t index = 0;
+};
+
+// Підготовлена інструкція.
+struct PreparedInstruction {
+
     string operation;
 
-    size_t elementCount = 0;
+    vector<PreparedOperand> inputs;
 
-    // Типізовані масиви для передавання на GPU.
-    vector<PreparedArray> arrays;
+    ComputeDataType outputType = ComputeDataType::Array;
 
-    vector<size_t> sourceIndices;
-    vector<TreeNodePosition> treePositions;
-
-    string comparisonField;
-    string childrenField;
-
-    bool backTrace = false;
+    GpuValueType outputValueType = GpuValueType::Int32;
 };
-// structure - очікуваний формат результату (val, array або tree);
-// valueType - тип значень результату, незалежний від типу вхідних даних;
-// elementCount - кількість результатних значень;
-// valueBytes - їхнє бінарне представлення;
-// stringOffsets - межі рядків, якщо результат рядковий.
 
-// Результат обчислення.
+// Опис кінцевого результату.
+struct PreparedResult {
+
+    int32_t index = 0;
+
+    ComputeDataType type = ComputeDataType::Array;
+
+    GpuValueType valueType = GpuValueType::Int32;
+
+    uint8_t dimension = 1;
+
+    size_t rows = 0;
+    size_t columns = 0;
+};
+
+// Підготовлене обчислювальне завдання.
+struct PreparedComputeTask {
+
+    vector<PreparedInput> inputs;
+
+    vector<PreparedInstruction> instructions;
+
+    PreparedResult result;
+};
+
+// Фактично отриманий результат обчислення.
 struct ResultData {
 
-    DataStructure structure = DataStructure::Val;
+    GpuValueType valueType = GpuValueType::Int32;
 
     size_t elementCount = 0;
-
-    // Типізовані масиви результатів.
-    vector<PreparedArray> arrays;
-
-    // Тимчасові поля старого формату.
-    // Видалимо після переходу OutputFormatter на arrays.
-    GpuValueType valueType = GpuValueType::Int32;
 
     vector<uint8_t> valueBytes;
     vector<size_t> stringOffsets;

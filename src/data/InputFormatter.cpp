@@ -1,49 +1,205 @@
 #include "InputFormatter.h"
 
-namespace {
+// Перевірка об'єкта без масивів та null.
+
+bool IsPlainObject(const Value& value) {
+    return value.IsObject() &&
+        !value.IsNull() &&
+        !value.IsArray() &&
+        !value.IsTypedArray();
+}
+
+// Перевірка цілого числа з діапазоном Int32.
+
+bool ReadInt32(
+    const Value& value,
+    int32_t& output
+) {
+
+    if (!value.IsNumber()) {
+        return false;
+    }
+
+    const double number = value.As<Number>().DoubleValue();
+    if (
+        !isfinite(number) ||
+        trunc(number) != number ||
+        number < numeric_limits<int32_t>::min() ||
+        number > numeric_limits<int32_t>::max()
+    ) {
+        return false;
+    }
+    output = static_cast<int32_t>(number);
+    return true;
+}
+
+// Перевірка розміру, який може бути представлений
+// довжиною JavaScript-масиву.
+
+bool ReadSize(
+    const Value& value,
+    size_t& output
+) {
+
+    if (!value.IsNumber()) {
+        return false;
+    }
+
+    const double number = value.As<Number>().DoubleValue();
+    if (
+        !isfinite(number) ||
+        trunc(number) != number ||
+        number < 0 ||
+        number > numeric_limits<uint32_t>::max()
+    ) {
+        return false;
+    }
+    output = static_cast<size_t>(number);
+    return true;
+}
+
+// Перетворення "val" / "array".
+
+bool ParseComputeDataType(
+    const string& value,
+    ComputeDataType& output
+) {
+    if (value == "val") {
+        output = ComputeDataType::Val;
+        return true;
+    }
+    if (value == "array") {
+        output = ComputeDataType::Array;
+        return true;
+    }
+    return false;
+}
+
+// Перетворення назви типу значень.
+
+bool ParseGpuValueType(
+    const string& value,
+    GpuValueType& output
+) {
+    if (value == "int32") {
+        output = GpuValueType::Int32;
+    }
+    else if (value == "int64") {
+        output = GpuValueType::Int64;
+    }
+    else if (value == "float32") {
+        output = GpuValueType::Float32;
+    }
+    else if (value == "boolean") {
+        output = GpuValueType::Boolean;
+    }
+    else if (value == "string") {
+        output = GpuValueType::String;
+    }
+    else {
+        return false;
+    }
+    return true;
+}
+
+// Розмір одного елемента у байтах.
+// Для String довжина залежить від значення.
+
+size_t GetValueTypeSize(const GpuValueType type) {
+    switch (type) {
+        case GpuValueType::Int32: {
+            return sizeof(int32_t);
+        }
+        case GpuValueType::Int64: {
+            return sizeof(int64_t);
+        }
+        case GpuValueType::Float32: {
+            return sizeof(float);
+        }
+        case GpuValueType::Boolean: {
+            return sizeof(uint8_t);
+        }
+        case GpuValueType::String: {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+// Додавання POD-значення до бінарного буфера.
+
+template<typename T>
+void AppendPod(
+    PreparedBuffer& output,
+    const T& value
+) {
+
+    const size_t offset = output.valueBytes.size();
+
+    output.valueBytes.resize(
+        offset + sizeof(T)
+    );
+
+    memcpy(
+        output.valueBytes.data() + offset,
+        &value,
+        sizeof(T)
+    );
+}
+
+// Додавання одного значення відповідно до заданого типу.
 
 FormatterStatus AppendValue(
     const Value& value,
-    PreparedArray& output,
-    bool& typeInitialized,
-    size_t index,
+    const GpuValueType valueType,
+    PreparedBuffer& output,
+    const size_t index,
+    const bool allowNumericBoolean,
     string& error
 ) {
-    GpuValueType detectedType;
 
-    int32_t intValue = 0;
-    int64_t int64Value = 0;
-    float floatValue = 0.0f;
-    uint8_t booleanValue = 0;
-    string stringValue;
+    switch (valueType) {
+        case GpuValueType::Int32: {
 
-    // Визначаємо тип і перевіряємо значення.
+            int32_t converted = 0;
 
-    if (value.IsBigInt()) {
+            if (!ReadInt32(value, converted)) {
+                error = "Invalid int32 value at index " + to_string(index) + ".";
+                return FormatterStatus::InvalidValue;
+            }
 
-        bool lossless = false;
-
-        int64Value = value.As<BigInt>().Int64Value(&lossless);
-
-        if (!lossless) {
-            error = "Invalid int64 value at index " +
-                to_string(index) + ".";
-
-            return FormatterStatus::InvalidValue;
+            AppendPod(output, converted);
+            break;
         }
+        case GpuValueType::Int64: {
 
-        detectedType = GpuValueType::Int64;
-    }
-    else if (value.IsNumber()) {
+            if (!value.IsBigInt()) {
+                error = "Expected BigInt int64 value at index " + to_string(index) + ".";
+                return FormatterStatus::InvalidValue;
+            }
 
-        const double number = value.As<Number>().DoubleValue();
+            bool lossless = false;
 
-        // Float32 використовується лише тоді,
-        // коли тип був заданий явно.
-        if (
-            typeInitialized &&
-            output.valueType == GpuValueType::Float32
-        ) {
+            const int64_t converted = value.As<BigInt>().Int64Value(
+                &lossless
+            );
+
+            if (!lossless) {
+                error = "Invalid int64 value at index " + to_string(index) + ".";
+                return FormatterStatus::InvalidValue;
+            }
+
+            AppendPod(output, converted);
+            break;
+        }
+        case GpuValueType::Float32: {
+
+            if (!value.IsNumber()) {
+                error = "Expected Number float32 value at index " + to_string(index) + ".";
+                return FormatterStatus::InvalidValue;
+            }
+
+            const double number = value.As<Number>().DoubleValue();
 
             if (
                 !isfinite(number) ||
@@ -54,129 +210,64 @@ FormatterStatus AppendValue(
                 return FormatterStatus::InvalidValue;
             }
 
-            floatValue = static_cast<float>(number);
+            const float converted = static_cast<float>(number);
 
-            if (!isfinite(floatValue)) {
+            if (!isfinite(converted)) {
                 error = "Invalid float32 value at index " + to_string(index) + ".";
                 return FormatterStatus::InvalidValue;
             }
 
-            detectedType = GpuValueType::Float32;
-        }
-        else {
-
-            if (
-                !isfinite(number) ||
-                trunc(number) != number ||
-                number < numeric_limits<int32_t>::min() ||
-                number > numeric_limits<int32_t>::max()
-            ) {
-                error = "Invalid int32 value at index " + to_string(index) + ".";
-                return FormatterStatus::InvalidValue;
-            }
-
-            intValue = static_cast<int32_t>(number);
-            detectedType = GpuValueType::Int32;
-        }
-    }
-    else if (value.IsBoolean()) {
-        booleanValue = value.As<Boolean>().Value() ? 1 : 0;
-        detectedType = GpuValueType::Boolean;
-    }
-    else if (value.IsString()) {
-        stringValue = value.As<String>().Utf8Value();
-        detectedType = GpuValueType::String;
-    }
-    else {
-        error = "Unsupported value type at index " + to_string(index) + ".";
-        return FormatterStatus::InvalidValue;
-    }
-
-    // Визначаємо тип за першим значенням,
-    // якщо він ще не був заданий.
-
-    if (!typeInitialized) {
-
-        output.valueType = detectedType;
-        typeInitialized = true;
-
-        if (detectedType == GpuValueType::String) {
-            output.stringOffsets.push_back(0);
-        }
-    }
-
-    // В одному PreparedData зберігається один тип значень.
-
-    if (output.valueType != detectedType) {
-        error = "Mixed value types are not supported. " "Invalid value at index " + to_string(index) + ".";
-        return FormatterStatus::InvalidValue;
-    }
-
-    // Додаємо бінарне представлення.
-
-    switch (detectedType) {
-        case GpuValueType::Int32: {
-
-            const size_t offset = output.valueBytes.size();
-
-            output.valueBytes.resize(
-                offset + sizeof(int32_t)
-            );
-
-            memcpy(
-                output.valueBytes.data() + offset,
-                &intValue,
-                sizeof(int32_t)
-            );
-
-            break;
-        }
-        case GpuValueType::Int64: {
-
-            const size_t offset = output.valueBytes.size();
-
-            output.valueBytes.resize(
-                offset + sizeof(int64_t)
-            );
-
-            memcpy(
-                output.valueBytes.data() + offset,
-                &int64Value,
-                sizeof(int64_t)
-            );
-
-            break;
-        }
-        case GpuValueType::Float32: {
-
-            const size_t offset = output.valueBytes.size();
-
-            output.valueBytes.resize(
-                offset + sizeof(float)
-            );
-
-            memcpy(
-                output.valueBytes.data() + offset,
-                &floatValue,
-                sizeof(float)
-            );
-
+            AppendPod(output, converted);
             break;
         }
         case GpuValueType::Boolean: {
 
-            output.valueBytes.push_back(booleanValue);
+            uint8_t converted = 0;
+
+            if (value.IsBoolean()) {
+                converted = value.As<Boolean>().Value() ? 1 : 0;
+            }
+            else if (allowNumericBoolean && value.IsNumber()) {
+
+                const double number = value.As<Number>().DoubleValue();
+
+                if (number != 0 && number != 1) {
+                    error = "Boolean array values must be 0 or 1.";
+                    return FormatterStatus::InvalidValue;
+                }
+
+                converted = static_cast<uint8_t>(number);
+
+            }
+            else {
+                error = "Invalid boolean value at index " + to_string(index) + ".";
+                return FormatterStatus::InvalidValue;
+            }
+
+            AppendPod(output, converted);
+
             break;
         }
         case GpuValueType::String: {
 
-            const auto* bytes = reinterpret_cast<const uint8_t*>(stringValue.data());
+            if (!value.IsString()) {
+                error = "Expected String value at index " + to_string(index) + ".";
+                return FormatterStatus::InvalidValue;
+            }
 
-            output.valueBytes.insert(
-                output.valueBytes.end(),
-                bytes,
-                bytes + stringValue.size()
+            const string converted = value.As<String>().Utf8Value();
+
+            const auto* bytes = reinterpret_cast<const uint8_t*>(
+                converted.data()
             );
+
+            if (!converted.empty()) {
+                output.valueBytes.insert(
+                    output.valueBytes.end(),
+                    bytes,
+                    bytes + converted.size()
+                );
+            }
 
             output.stringOffsets.push_back(
                 output.valueBytes.size()
@@ -186,667 +277,626 @@ FormatterStatus AppendValue(
         }
         default: {
             error = "Unsupported GPU value type.";
-            return FormatterStatus::UnsupportedNodeType;
+            return FormatterStatus::UnsupportedValueType;
         }
     }
     return FormatterStatus::Success;
 }
 
-}
+// Форматування TypedArray.
+// Тип TypedArray повинен точно відповідати valueType.
 
-// Основний метод форматування ComputeTask.
-FormatterStatus InputFormatter::Prepare(
-    const Object& task,
-    PreparedData& output,
+FormatterStatus PrepareTypedArray(
+    const Value& data,
+    const GpuValueType valueType,
+    PreparedBuffer& output,
     string& error
 ) {
 
-    error.clear();
-    output = PreparedData{};
-
-    // 1. Перевіряємо operation.
-    if (!task.Has("operation") || !task.Get("operation").IsString()) {
-        error = "Missing or invalid operation.";
-        return FormatterStatus::InvalidTask;
+    if (!data.IsTypedArray()) {
+        error = "Expected a TypedArray.";
+        return FormatterStatus::InvalidInput;
     }
-    const string operation = task.Get("operation").As<String>().Utf8Value();
-    if (operation.empty()) {
-        error = "Operation name is empty.";
-        return FormatterStatus::InvalidTask;
+    if (valueType == GpuValueType::String) {
+        error = "String values cannot use TypedArray.";
+        return FormatterStatus::InvalidValue;
     }
 
-    // 2. Перевіряємо structure.
-    if (!task.Has("structure") || !task.Get("structure").IsString()) {
-        error = "Missing or invalid structure.";
-        return FormatterStatus::InvalidStructure;
+    TypedArray typedArray = data.As<TypedArray>();
+
+    napi_typedarray_type expectedType;
+
+    switch (valueType) {
+        case GpuValueType::Int32: {
+            expectedType = napi_int32_array;
+            break;
+        }
+        case GpuValueType::Int64: {
+            expectedType = napi_bigint64_array;
+            break;
+        }
+        case GpuValueType::Float32: {
+            expectedType = napi_float32_array;
+            break;
+        }
+        case GpuValueType::Boolean: {
+            expectedType = napi_uint8_array;
+            break;
+        }
+        default: {
+            error = "Unsupported TypedArray value type.";
+            return FormatterStatus::UnsupportedValueType;
+        }
     }
 
-    const string structure = task.Get("structure").As<String>().Utf8Value();
-
-    // 3. Перевіряємо details.
-    if (!task.Has("details")) {
-        error = "Missing task details.";
-        return FormatterStatus::InvalidDetails;
+    if (typedArray.TypedArrayType() != expectedType) {
+        error = "TypedArray type does not match valueType.";
+        return FormatterStatus::InvalidValue;
     }
 
-    Value detailsValue = task.Get("details");
+    const size_t count = typedArray.ElementLength();
+    const size_t byteLength = typedArray.ByteLength();
+    const size_t elementSize = GetValueTypeSize(valueType);
+
     if (
-        !detailsValue.IsObject() ||
-        detailsValue.IsNull() ||
-        detailsValue.IsArray()
+        count > numeric_limits<size_t>::max() / elementSize ||
+        byteLength != count * elementSize
     ) {
-        error = "Task details must be an object.";
-        return FormatterStatus::InvalidDetails;
+        error = "Invalid TypedArray byte length.";
+        return FormatterStatus::InvalidInput;
+    }
+
+    output.elementCount = count;
+
+    if (byteLength > 0) {
+
+        ArrayBuffer arrayBuffer = typedArray.ArrayBuffer();
+
+        const auto* source = static_cast<const uint8_t*>(
+            arrayBuffer.Data()
+        ) + typedArray.ByteOffset();
+
+        output.valueBytes.assign(
+            source,
+            source + byteLength
+        );
+    }
+
+    // Boolean передається як Uint8Array зі значеннями 0 або 1.
+
+    if (valueType == GpuValueType::Boolean) {
+        for (const uint8_t value : output.valueBytes) {
+            if (value > 1) {
+                error = "Boolean TypedArray values must be 0 or 1.";
+                return FormatterStatus::InvalidValue;
+            }
+        }
+    }
+
+    return FormatterStatus::Success;
+}
+
+// Форматування одного початкового входу.
+
+FormatterStatus InputFormatter::PrepareInput(
+    const Object& input,
+    PreparedInput& output,
+    string& error
+) {
+
+    output = PreparedInput{};
+    error.clear();
+
+    try {
+
+        if (
+            !input.Has("data") ||
+            !input.Has("type") ||
+            !input.Has("valueType")
+        ) {
+            error = "Input must contain data, type and valueType.";
+
+            return FormatterStatus::InvalidInput;
+        }
+
+        Value data = input.Get("data");
+        Value typeValue = input.Get("type");
+        Value valueTypeValue = input.Get("valueType");
+
+        if (
+            data.IsUndefined() ||
+            data.IsNull() ||
+            !typeValue.IsString() ||
+            !valueTypeValue.IsString()
+        ) {
+            error = "Input contains invalid field values.";
+
+            return FormatterStatus::InvalidInput;
+        }
+
+        const string typeName = typeValue.As<String>().Utf8Value();
+        const string valueTypeName = valueTypeValue.As<String>().Utf8Value();
+
+        if (!ParseComputeDataType(typeName, output.type)) {
+            error = "Unsupported input type: " + typeName;
+            return FormatterStatus::InvalidInput;
+        }
+        if (!ParseGpuValueType(valueTypeName, output.data.valueType)) {
+            error = "Unsupported input valueType: " + valueTypeName;
+            return FormatterStatus::UnsupportedValueType;
+        }
+
+        // Для рядків перший offset завжди дорівнює нулю.
+
+        if (output.data.valueType == GpuValueType::String) {
+            output.data.stringOffsets.push_back(0);
+        }
+
+        // Скалярне значення.
+
+        if (output.type == ComputeDataType::Val) {
+
+            if (data.IsArray() || data.IsTypedArray()) {
+                error = "Scalar input data must not be an array.";
+                return FormatterStatus::InvalidInput;
+            }
+
+            FormatterStatus status = AppendValue(
+                data,
+                output.data.valueType,
+                output.data,
+                0,
+                false,
+                error
+            );
+            if (status != FormatterStatus::Success) {
+                output = PreparedInput{};
+                return status;
+            }
+
+            output.data.elementCount = 1;
+
+            return FormatterStatus::Success;
+        }
+
+        // Масив значень.
+
+        if (data.IsTypedArray()) {
+
+            FormatterStatus status = PrepareTypedArray(
+                data,
+                output.data.valueType,
+                output.data,
+                error
+            );
+            if (status != FormatterStatus::Success) {
+                output = PreparedInput{};
+                return status;
+            }
+
+            return FormatterStatus::Success;
+        }
+
+        if (!data.IsArray()) {
+            error = "Array input data must be a JavaScript Array or TypedArray.";
+            return FormatterStatus::InvalidInput;
+        }
+
+        Array inputArray = data.As<Array>();
+
+        const size_t count = inputArray.Length();
+        for (size_t i = 0; i < count; ++i) {
+
+            Value element = inputArray.Get(
+                static_cast<uint32_t>(i)
+            );
+
+            FormatterStatus status = AppendValue(
+                element,
+                output.data.valueType,
+                output.data,
+                i,
+                true,
+                error
+            );
+            if (status != FormatterStatus::Success) {
+                output = PreparedInput{};
+                return status;
+            }
+        }
+        output.data.elementCount = count;
+
+        return FormatterStatus::Success;
+    }
+    catch (const exception& e) {
+        output = PreparedInput{};
+        error = e.what();
+        return FormatterStatus::InternalError;
+    }
+}
+
+// Форматування однієї інструкції.
+
+FormatterStatus InputFormatter::PrepareInstruction(
+    const Object& instruction,
+    PreparedInstruction& output,
+    const size_t instructionIndex,
+    const size_t inputsCount,
+    string& error
+) {
+
+    output = PreparedInstruction{};
+    error.clear();
+
+    if (
+        !instruction.Has("operation") ||
+        !instruction.Has("input") ||
+        !instruction.Has("outputType") ||
+        !instruction.Has("outputValueType")
+    ) {
+        error = "Instruction must contain operation, input, outputType and outputValueType.";
+        return FormatterStatus::InvalidInstruction;
+    }
+
+    Value operationValue = instruction.Get("operation");
+    Value inputValue = instruction.Get("input");
+    Value outputTypeValue = instruction.Get("outputType");
+    Value outputValueTypeValue = instruction.Get("outputValueType");
+
+    if (
+        !operationValue.IsString() ||
+        !inputValue.IsArray() ||
+        !outputTypeValue.IsString() ||
+        !outputValueTypeValue.IsString()
+    ) {
+        error = "Instruction contains invalid field types.";
+        return FormatterStatus::InvalidInstruction;
+    }
+
+    output.operation = operationValue.As<String>().Utf8Value();
+    if (output.operation.empty()) {
+        error = "Instruction operation must not be empty.";
+        return FormatterStatus::InvalidInstruction;
+    }
+
+    const string outputTypeName = outputTypeValue.As<String>().Utf8Value();
+    const string outputValueTypeName = outputValueTypeValue.As<String>().Utf8Value();
+
+    if (!ParseComputeDataType(outputTypeName, output.outputType)) {
+        error = "Invalid instruction outputType.";
+        return FormatterStatus::InvalidInstruction;
+    }
+    if (!ParseGpuValueType(outputValueTypeName, output.outputValueType)) {
+        error = "Unsupported instruction outputValueType.";
+        return FormatterStatus::UnsupportedValueType;
+    }
+
+    Array operands = inputValue.As<Array>();
+
+    if (operands.Length() == 0) {
+        error = "Instruction input must contain at least one operand.";
+        return FormatterStatus::InvalidOperand;
+    }
+
+    output.inputs.reserve(operands.Length());
+
+    for (uint32_t i = 0; i < operands.Length(); ++i) {
+
+        Value operandValue = operands.Get(i);
+
+        if (!operandValue.IsArray()) {
+            error = "Each operand reference must be a two-element array.";
+            return FormatterStatus::InvalidOperand;
+        }
+
+        Array operand = operandValue.As<Array>();
+
+        if (operand.Length() != 2) {
+            error = "Each operand reference must contain [space, index].";
+            return FormatterStatus::InvalidOperand;
+        }
+
+        int32_t space = 0;
+        int32_t index = 0;
+
+        if (
+            !ReadInt32(operand.Get(uint32_t(0)), space) ||
+            !ReadInt32(operand.Get(uint32_t(1)), index)
+        ) {
+            error = "Operand space and index must be Int32 integers.";
+            return FormatterStatus::InvalidOperand;
+        }
+
+        PreparedOperand preparedOperand;
+
+        if (space == 0) {
+
+            if (
+                index < 0 ||
+                static_cast<size_t>(index) >= inputsCount
+            ) {
+                error = "Operand references an invalid initial input index.";
+                return FormatterStatus::InvalidOperand;
+            }
+
+            preparedOperand.space = OperandSpace::Input;
+            preparedOperand.index = index;
+        }
+        else if (space == 1) {
+
+            if (index < 0) {
+                const int64_t targetIndex = static_cast<int64_t>(instructionIndex) + index;
+                if (targetIndex < 0) {
+                    error = "Relative operand references an instruction before the task start.";
+                    return FormatterStatus::InvalidOperand;
+                }
+            }
+            else if (static_cast<size_t>(index) >= instructionIndex) {
+                error = "Instruction may reference only an earlier instruction output.";
+                return FormatterStatus::InvalidOperand;
+            }
+
+            preparedOperand.space = OperandSpace::InstructionOutput;
+            preparedOperand.index = index;
+        }
+        else {
+            error = "Operand space must be 0 (input) or 1 (instruction output).";
+            return FormatterStatus::InvalidOperand;
+        }
+
+        output.inputs.push_back(preparedOperand);
+    }
+
+    return FormatterStatus::Success;
+}
+
+// Форматування опису кінцевого результату.
+
+FormatterStatus InputFormatter::PrepareResult(
+    const Object& result,
+    PreparedResult& output,
+    const size_t instructionsCount,
+    string& error
+) {
+
+    output = PreparedResult{};
+    error.clear();
+
+    if (
+        !result.Has("index") ||
+        !result.Has("type") ||
+        !result.Has("valueType") ||
+        !result.Has("details")
+    ) {
+        error = "ComputeTask result must contain index, type, valueType and details.";
+        return FormatterStatus::InvalidResult;
+    }
+
+    Value indexValue = result.Get("index");
+    Value typeValue = result.Get("type");
+    Value valueTypeValue = result.Get("valueType");
+    Value detailsValue = result.Get("details");
+
+    if (
+        !typeValue.IsString() ||
+        !valueTypeValue.IsString() ||
+        !IsPlainObject(detailsValue)
+    ) {
+        error = "ComputeTask result contains invalid field types.";
+        return FormatterStatus::InvalidResult;
+    }
+    if (!ReadInt32(indexValue, output.index)) {
+        error = "Result index must be a non-negative Int32 integer.";
+        return FormatterStatus::InvalidResult;
+    }
+    if (
+        output.index < 0 ||
+        static_cast<size_t>(output.index) >= instructionsCount
+    ) {
+        error = "ComputeTask result index is outside the instructions array.";
+        return FormatterStatus::InvalidResult;
+    }
+
+    const string typeName = typeValue.As<String>().Utf8Value();
+    const string valueTypeName = valueTypeValue.As<String>().Utf8Value();
+
+    if (!ParseComputeDataType(typeName, output.type)) {
+        error = "Invalid result type.";
+        return FormatterStatus::InvalidResult;
+    }
+    if (!ParseGpuValueType(valueTypeName, output.valueType)) {
+        error = "Unsupported result valueType.";
+        return FormatterStatus::UnsupportedValueType;
     }
 
     Object details = detailsValue.As<Object>();
 
-    // 4. Перевіряємо input.
-    if (!task.Has("input") || !task.Get("input").IsArray()) {
-        error = "Task input must be an array.";
-        return FormatterStatus::InvalidInput;
+    if (!details.Has("d")) {
+        error = "Result details must contain dimension d.";
+        return FormatterStatus::InvalidResult;
     }
 
-    Array input = task.Get("input").As<Array>();
+    int32_t dimension = 0;
 
-    // 5. Визначаємо тип структури.
-
-    FormatterStatus status = FormatterStatus::Success;
-
-    if (structure == "val") {
-        status = HandleVal(
-            input,
-            details,
-            output,
-            error
-        );
-    }
-    else if (structure == "array") {
-        status = HandleArray(
-            input,
-            details,
-            output,
-            error
-        );
-    }
-    else if (structure == "tree") {
-        status = HandleTree(
-            input,
-            details,
-            output,
-            error
-        );
-    }
-    else {
-        error = "Unsupported input structure: " + structure;
-        return FormatterStatus::InvalidStructure;
+    if (!ReadInt32(details.Get("d"), dimension)) {
+        error = "Result dimension must be an integer.";
+        return FormatterStatus::InvalidResult;
     }
 
-    // Зберігаємо операцію після успішного форматування.
-    if (status == FormatterStatus::Success) {
-        output.operation = operation;
+    if (dimension != 1 && dimension != 2) {
+        error = "Currently supported result dimensions are 1 and 2.";
+        return FormatterStatus::InvalidResult;
+    }
+    if (
+        output.type == ComputeDataType::Val &&
+        dimension != 1
+    ) {
+        error = "Scalar result must have dimension 1.";
+        return FormatterStatus::InvalidResult;
     }
 
-    return status;
+    output.dimension = static_cast<uint8_t>(dimension);
+
+    if (dimension == 2) {
+        if (
+            !details.Has("rows") ||
+            !details.Has("columns") ||
+            !ReadSize(details.Get("rows"), output.rows) ||
+            !ReadSize(details.Get("columns"), output.columns)
+        ) {
+            error = "A two-dimensional result must contain non-negative integer rows and columns.";
+            return FormatterStatus::InvalidResult;
+        }
+        if (
+            output.columns != 0 &&
+            output.rows > numeric_limits<size_t>::max() / output.columns
+        ) {
+            error = "Result dimensions overflow the supported size.";
+            return FormatterStatus::InvalidResult;
+        }
+    }
+
+    return FormatterStatus::Success;
 }
 
-// Форматування масиву простих значень.
-FormatterStatus InputFormatter::HandleVal(
-    const Array& input,
-    const Object& details,
-    PreparedData& output,
+// Основний метод форматування ComputeTask.
+
+FormatterStatus InputFormatter::Prepare(
+    const Object& task,
+    PreparedComputeTask& output,
     string& error
 ) {
-    output = PreparedData{};
+
+    output = PreparedComputeTask{};
     error.clear();
 
     try {
-        if (!details.Has("nodeType") || !details.Get("nodeType").IsString()) {
-            error = "Missing or invalid nodeType.";
-            return FormatterStatus::InvalidDetails;
+
+        if (
+            !task.Has("inputs") ||
+            !task.Has("instructions") ||
+            !task.Has("result")
+        ) {
+            error = "ComputeTask must contain inputs, instructions and result.";
+            return FormatterStatus::InvalidTask;
         }
 
-        const string nodeType = details.Get("nodeType").As<String>().Utf8Value();
+        Value inputsValue = task.Get("inputs");
+        Value instructionsValue = task.Get("instructions");
+        Value resultValue = task.Get("result");
 
-        PreparedArray& preparedArray = output.arrays.emplace_back();
-        preparedArray.name = "input";
-
-        // Для val тип задається явно.
-        if (nodeType == "int32") {
-            preparedArray.valueType = GpuValueType::Int32;
-        }
-        else if (nodeType == "int64") {
-            preparedArray.valueType = GpuValueType::Int64;
-        }
-        else if (nodeType == "float32") {
-            preparedArray.valueType = GpuValueType::Float32;
-        }
-        else if (nodeType == "boolean") {
-            preparedArray.valueType = GpuValueType::Boolean;
-        }
-        else if (nodeType == "string") {
-            preparedArray.valueType = GpuValueType::String;
-            preparedArray.stringOffsets.push_back(0);
-        }
-        else {
-            error = "Unsupported val nodeType: " + nodeType;
-            return FormatterStatus::UnsupportedNodeType;
+        if (
+            !inputsValue.IsArray() ||
+            !instructionsValue.IsArray() ||
+            !IsPlainObject(resultValue)
+        ) {
+            error = "ComputeTask contains invalid top-level field types.";
+            return FormatterStatus::InvalidTask;
         }
 
-        bool typeInitialized = true;
+        Array inputs = inputsValue.As<Array>();
+        Array instructions = instructionsValue.As<Array>();
+        Object result = resultValue.As<Object>();
 
-        const size_t count = input.Length();
+        if (inputs.Length() == 0) {
+            error = "ComputeTask inputs must not be empty.";
+            return FormatterStatus::InvalidInput;
+        }
+        if (instructions.Length() == 0) {
+            error = "ComputeTask instructions must not be empty.";
+            return FormatterStatus::InvalidInstruction;
+        }
 
-        for (size_t i = 0; i < count; ++i) {
+        // 1. Початкові входи.
 
-            Value element = input.Get(static_cast<uint32_t>(i));
+        output.inputs.reserve(inputs.Length());
 
-            FormatterStatus status = AppendValue(
-                element,
-                preparedArray,
-                typeInitialized,
-                i,
+        for (uint32_t i = 0; i < inputs.Length(); ++i) {
+
+            Value inputValue = inputs.Get(i);
+
+            if (!IsPlainObject(inputValue)) {
+                error = "Each ComputeTask input must be an object.";
+                output = PreparedComputeTask{};
+                return FormatterStatus::InvalidInput;
+            }
+
+            PreparedInput& preparedInput = output.inputs.emplace_back();
+
+            FormatterStatus status = PrepareInput(
+                inputValue.As<Object>(),
+                preparedInput,
                 error
             );
 
             if (status != FormatterStatus::Success) {
-                output = PreparedData{};
+                output = PreparedComputeTask{};
                 return status;
             }
         }
 
-        output.structure = DataStructure::Val;
-        output.elementCount = count;
-        output.sourceIndices.resize(count);
+        // 2. Інструкції.
 
-        iota(
-            output.sourceIndices.begin(),
-            output.sourceIndices.end(),
-            0
+        output.instructions.reserve(instructions.Length());
+
+        for (uint32_t i = 0; i < instructions.Length(); ++i) {
+
+            Value instructionValue = instructions.Get(i);
+
+            if (!IsPlainObject(instructionValue)) {
+                error = "Each ComputeTask instruction must be an object.";
+                output = PreparedComputeTask{};
+                return FormatterStatus::InvalidInstruction;
+            }
+
+            PreparedInstruction& preparedInstruction = output.instructions.emplace_back();
+
+            FormatterStatus status = PrepareInstruction(
+                instructionValue.As<Object>(),
+                preparedInstruction,
+                i,
+                output.inputs.size(),
+                error
+            );
+
+            if (status != FormatterStatus::Success) {
+                output = PreparedComputeTask{};
+                return status;
+            }
+        }
+
+        // 3. Опис кінцевого результату.
+
+        FormatterStatus status = PrepareResult(
+            result,
+            output.result,
+            output.instructions.size(),
+            error
         );
 
-        return FormatterStatus::Success;
-    }
-    catch (const exception& e) {
-        output = PreparedData{};
-        error = e.what();
-        return FormatterStatus::InternalError;
-    }
-}
-
-// Форматування масиву об'єктів.
-FormatterStatus InputFormatter::HandleArray(
-    const Array& input,
-    const Object& details,
-    PreparedData& output,
-    string& error
-) {
-    output = PreparedData{};
-    error.clear();
-
-    try {
-        Env env = input.Env();
-
-        // Перевірка типу вузлів.
-
-        Value nodeTypeValue = details.Get("nodeType");
-        if (!nodeTypeValue.IsString()) {
-            error = "Missing or invalid nodeType.";
-            return FormatterStatus::UnsupportedNodeType;
+        if (status != FormatterStatus::Success) {
+            output = PreparedComputeTask{};
+            return status;
         }
 
-        const string nodeType = nodeTypeValue.As<String>().Utf8Value();
-        if (nodeType != "any") {
-            error = "Only nodeType 'any' is supported for array structures.";
-            return FormatterStatus::UnsupportedNodeType;
-        }
+        // 4. Тип кінцевого результату повинен відповідати
+        // виходу інструкції, на яку вказує result.index.
 
-        // Отримуємо перелік полів для передавання на GPU.
-        vector<string> fieldNames;
+        const PreparedInstruction& resultInstruction = output.instructions[output.result.index];
 
-        if (details.Has("fields")) {
-
-            Value fieldsValue = details.Get("fields");
-
-            if (!fieldsValue.IsArray()) {
-                error = "fields must be an array.";
-                return FormatterStatus::InvalidDetails;
-            }
-
-            Array fields = fieldsValue.As<Array>();
-
-            if (fields.Length() == 0) {
-                error = "fields cannot be empty.";
-                return FormatterStatus::InvalidDetails;
-            }
-
-            for (uint32_t i = 0; i < fields.Length(); ++i) {
-
-                Value fieldValue = fields.Get(i);
-
-                if (!fieldValue.IsString()) {
-                    error = "Field name at index " + to_string(i) + " must be a string.";
-                    return FormatterStatus::InvalidDetails;
-                }
-
-                string fieldName = fieldValue.As<String>().Utf8Value();
-
-                if (fieldName.empty()) {
-                    error = "Field name cannot be empty.";
-                    return FormatterStatus::InvalidDetails;
-                }
-
-                if (find(fieldNames.begin(), fieldNames.end(), fieldName) != fieldNames.end()) {
-                    error = "Duplicate field name: " + fieldName;
-                    return FormatterStatus::InvalidDetails;
-                }
-
-                fieldNames.push_back(move(fieldName));
-            }
-        }
-        else {
-
-            // Старий формат залишається сумісним.
-            Value fieldValue = details.Get("comparisonField");
-
-            if (!fieldValue.IsString()) {
-                error = "Missing or invalid comparisonField.";
-                return FormatterStatus::MissingComparisonField;
-            }
-
-            string comparisonField = fieldValue.As<String>().Utf8Value();
-
-            if (comparisonField.empty()) {
-                error = "comparisonField cannot be empty.";
-                return FormatterStatus::MissingComparisonField;
-            }
-
-            fieldNames.push_back(comparisonField);
-        }
-
-        // Створюємо окремий PreparedArray для кожного поля.
-        output.arrays.reserve(fieldNames.size());
-
-        vector<uint8_t> typeInitialized(fieldNames.size(), 0);
-
-        for (const string& fieldName : fieldNames) {
-
-            PreparedArray& preparedArray = output.arrays.emplace_back();
-            preparedArray.name = fieldName;
-        }
-
-        // Обробка початкового масиву об'єктів.
-        for (uint32_t i = 0; i < input.Length(); ++i) {
-
-            Value item = input.Get(i);
-
-            if (!item.IsObject() || item.IsNull() || item.IsArray()) {
-                error = "Input element at index " + to_string(i) + " is not a valid object.";
-                output = PreparedData{};
-                return FormatterStatus::InvalidInput;
-            }
-
-            Object record = item.As<Object>();
-
-            // Обробляємо всі поля поточного об'єкта.
-            for (size_t fieldIndex = 0; fieldIndex < fieldNames.size(); ++fieldIndex) {
-
-                const string& fieldName = fieldNames[fieldIndex];
-                const String fieldKey = String::New(env, fieldName);
-
-                if (!record.Has(fieldKey)) {
-                    error = "Field '" + fieldName + "' is missing in input element at index " + to_string(i) + ".";
-
-                    output = PreparedData{};
-                    return FormatterStatus::InvalidValue;
-                }
-
-                Value field = record.Get(fieldKey);
-
-                bool initialized = typeInitialized[fieldIndex] != 0;
-
-                FormatterStatus status = AppendValue(
-                    field,
-                    output.arrays[fieldIndex],
-                    initialized,
-                    i,
-                    error
-                );
-
-                typeInitialized[fieldIndex] = initialized ? 1 : 0;
-
-                if (status != FormatterStatus::Success) {
-                    output = PreparedData{};
-                    return status;
-                }
-            }
-
-            // Зберігаємо індекс початкового об'єкта.
-            output.sourceIndices.push_back(i);
-        }
-
-        // Формування PreparedData.
-        output.structure = DataStructure::Array;
-        output.elementCount = input.Length();
-
-        output.comparisonField = fieldNames.front();
-
-        return FormatterStatus::Success;
-    }
-    catch (const exception& e) {
-        output = PreparedData{};
-        error = e.what();
-        return FormatterStatus::InternalError;
-    }
-}
-
-// Форматування дерева.
-FormatterStatus InputFormatter::HandleTree(
-    const Array& input,
-    const Object& details,
-    PreparedData& output,
-    string& error
-) {
-    output = PreparedData{};
-    error.clear();
-
-    try {
-        Env env = input.Env();
-
-        // 1. Перевіряємо nodeType.
-
-        Value nodeTypeValue = details.Get("nodeType");
-
-        if (!nodeTypeValue.IsString() ||
-            nodeTypeValue.As<String>().Utf8Value() != "any") {
-            error = "Only nodeType 'any' is supported for tree structures.";
-            return FormatterStatus::UnsupportedNodeType;
-        }
-
-        // 2. Отримуємо перелік полів для передавання на GPU.
-
-        vector<string> fieldNames;
-
-        if (details.Has("fields")) {
-
-            Value fieldsValue = details.Get("fields");
-
-            if (!fieldsValue.IsArray()) {
-                error = "fields must be an array.";
-                return FormatterStatus::InvalidDetails;
-            }
-
-            Array fields = fieldsValue.As<Array>();
-
-            if (fields.Length() == 0) {
-                error = "fields cannot be empty.";
-                return FormatterStatus::InvalidDetails;
-            }
-
-            for (uint32_t i = 0; i < fields.Length(); ++i) {
-
-                Value fieldValue = fields.Get(i);
-
-                if (!fieldValue.IsString()) {
-                    error = "Field name at index " +
-                        to_string(i) + " must be a string.";
-                    return FormatterStatus::InvalidDetails;
-                }
-
-                string fieldName = fieldValue.As<String>().Utf8Value();
-
-                if (fieldName.empty()) {
-                    error = "Field name cannot be empty.";
-                    return FormatterStatus::InvalidDetails;
-                }
-
-                if (find(fieldNames.begin(), fieldNames.end(), fieldName) != fieldNames.end()) {
-                    error = "Duplicate field name: " + fieldName;
-                    return FormatterStatus::InvalidDetails;
-                }
-
-                fieldNames.push_back(move(fieldName));
-            }
-        }
-        else {
-
-            // Старий формат залишається сумісним.
-            Value fieldValue = details.Get("comparisonField");
-
-            if (!fieldValue.IsString()) {
-                error = "Missing or invalid comparisonField.";
-                return FormatterStatus::MissingComparisonField;
-            }
-
-            string comparisonField = fieldValue.As<String>().Utf8Value();
-
-            if (comparisonField.empty()) {
-                error = "comparisonField cannot be empty.";
-                return FormatterStatus::MissingComparisonField;
-            }
-
-            fieldNames.push_back(comparisonField);
-        }
-
-        // 3. Отримуємо childrenField.
-
-        Value childrenFieldValue = details.Get("childrenField");
-        if (!childrenFieldValue.IsString()) {
-            error = "Missing or invalid childrenField.";
-            return FormatterStatus::MissingChildrenField;
-        }
-
-        const string childrenField = childrenFieldValue.As<String>().Utf8Value();
-        if (childrenField.empty()) {
-            error = "childrenField cannot be empty.";
-            return FormatterStatus::MissingChildrenField;
-        }
-
-        // childrenField не може одночасно бути полем даних.
         if (
-            find(fieldNames.begin(), fieldNames.end(), childrenField)
-            != fieldNames.end()
+            output.result.type != resultInstruction.outputType ||
+            output.result.valueType != resultInstruction.outputValueType
         ) {
-            error = "childrenField cannot be included in fields.";
-            return FormatterStatus::InvalidDetails;
+            error = "ComputeTask result type must match the referenced instruction output.";
+            output = PreparedComputeTask{};
+            return FormatterStatus::InvalidResult;
         }
-
-        // 4. Отримуємо backTrace.
-
-        bool backTrace = false;
-        if (details.Has("backTrace")) {
-
-            Value backTraceValue = details.Get("backTrace");
-            if (!backTraceValue.IsBoolean()) {
-                error = "backTrace must be a boolean.";
-                return FormatterStatus::InvalidDetails;
-            }
-            backTrace = backTraceValue.As<Boolean>().Value();
-        }
-
-        const String childrenKey = String::New(env, childrenField);
-        struct PendingNode {
-            Object node;
-            uint32_t rootIndex;
-            int32_t parentIndex;
-            int32_t childIndex;
-        };
-        vector<PendingNode> stack;
-        vector<Object> processedNodes;
-
-        // Створюємо окремий PreparedArray для кожного поля.
-        output.arrays.reserve(fieldNames.size());
-
-        vector<uint8_t> typeInitialized(fieldNames.size(), 0);
-
-        for (const string& fieldName : fieldNames) {
-
-            PreparedArray& preparedArray = output.arrays.emplace_back();
-            preparedArray.name = fieldName;
-        }
-
-        const uint32_t rootCount = input.Length();
-
-        // 5. Додаємо корені у зворотному порядку.
-
-        for (uint32_t i = rootCount; i > 0; --i) {
-
-            Value rootValue = input.Get(i - 1);
-
-            if (!rootValue.IsObject() ||
-                rootValue.IsNull() ||
-                rootValue.IsArray()) {
-
-                error = "Root element at index " + to_string(i - 1) + " is not a valid object.";
-                output = PreparedData{};
-                
-                return FormatterStatus::InvalidInput;
-            }
-
-            stack.push_back({
-                rootValue.As<Object>(),
-                i - 1,
-                -1,
-                -1
-            });
-        }
-
-        // 6. Обхід дерева у DFS pre-order.
-
-        while (!stack.empty()) {
-
-            PendingNode current = stack.back();
-            stack.pop_back();
-
-            // Перевіряємо циклічні посилання на предків.
-
-            int32_t ancestorIndex = current.parentIndex;
-
-            while (ancestorIndex >= 0) {
-
-                if (processedNodes[ancestorIndex].StrictEquals(current.node)) {
-                    error = "Cyclic reference detected in tree input.";
-                    output = PreparedData{};
-                    return FormatterStatus::InvalidInput;
-                }
-                ancestorIndex = output.treePositions[ancestorIndex].parentIndex;
-            }
-
-            if (output.treePositions.size() >
-                static_cast<size_t>(numeric_limits<int32_t>::max())) {
-                error = "Tree contains too many nodes.";
-                output = PreparedData{};
-                return FormatterStatus::InvalidInput;
-            }
-
-            const int32_t currentIndex = static_cast<int32_t>(output.treePositions.size());
-
-            // 7. Обробляємо всі поля поточного вузла.
-
-            for (size_t fieldIndex = 0; fieldIndex < fieldNames.size(); ++fieldIndex) {
-
-                const string& fieldName = fieldNames[fieldIndex];
-                const String fieldKey = String::New(env, fieldName);
-
-                if (!current.node.Has(fieldKey)) {
-                    error = "Field '" + fieldName + "' is missing in a tree node.";
-
-                    output = PreparedData{};
-                    return FormatterStatus::InvalidValue;
-                }
-
-                Value field = current.node.Get(fieldKey);
-
-                bool initialized = typeInitialized[fieldIndex] != 0;
-
-                FormatterStatus status = AppendValue(
-                    field,
-                    output.arrays[fieldIndex],
-                    initialized,
-                    output.treePositions.size(),
-                    error
-                );
-
-                typeInitialized[fieldIndex] = initialized ? 1 : 0;
-
-                if (status != FormatterStatus::Success) {
-                    output = PreparedData{};
-                    return status;
-                }
-            }
-
-            // 9. Зберігаємо його початкову позицію.
-
-            processedNodes.push_back(current.node);
-
-            TreeNodePosition position;
-
-            position.rootIndex = current.rootIndex;
-            position.parentIndex = current.parentIndex;
-            position.childIndex = current.childIndex;
-
-            output.treePositions.push_back(position);
-
-            // 10. Отримуємо дочірні вузли.
-
-            Value childrenValue = current.node.Get(childrenKey);
-
-            if (childrenValue.IsUndefined() || childrenValue.IsNull()) {
-                continue;
-            }
-            if (!childrenValue.IsArray()) {
-                error = "Field '" + childrenField + "' must contain an array or be null.";
-                output = PreparedData{};
-                return FormatterStatus::InvalidInput;
-            }
-
-            Array children = childrenValue.As<Array>();
-
-            if (children.Length() >
-                static_cast<uint32_t>(numeric_limits<int32_t>::max())) {
-                error = "A node contains too many children.";
-                output = PreparedData{};
-                return FormatterStatus::InvalidInput;
-            }
-
-            // Додаємо дітей у зворотному порядку.
-
-            for (uint32_t i = children.Length(); i > 0; --i) {
-
-                Value childValue = children.Get(i - 1);
-
-                if (!childValue.IsObject() ||
-                    childValue.IsNull() ||
-                    childValue.IsArray()) {
-
-                    error = "Child at index " + to_string(i - 1) + " is not a valid object.";
-
-                    output = PreparedData{};
-                    return FormatterStatus::InvalidInput;
-                }
-
-                stack.push_back({
-                    childValue.As<Object>(),
-                    current.rootIndex,
-                    currentIndex,
-                    static_cast<int32_t>(i - 1)
-                });
-            }
-        }
-
-        // 11. Завершуємо формування PreparedData.
-
-        output.structure = DataStructure::Tree;
-        output.elementCount = output.treePositions.size();
-        output.backTrace = backTrace;
-
-        output.comparisonField = fieldNames.front();
-        output.childrenField = childrenField;
 
         return FormatterStatus::Success;
     }
     catch (const exception& e) {
-        output = PreparedData{};
+        output = PreparedComputeTask{};
         error = e.what();
         return FormatterStatus::InternalError;
     }

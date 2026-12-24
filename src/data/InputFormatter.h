@@ -2,36 +2,36 @@
 
 #include "DataFormatter.h"
 
-class InputFormatter final : public DataFormatter {
+class InputFormatter final {
 
 public:
 
     static FormatterStatus Prepare(
         const Object& task,
-        PreparedData& output,
+        PreparedComputeTask& output,
         string& error
     );
 
 private:
 
-    static FormatterStatus HandleVal(
-        const Array& input,
-        const Object& details,
-        PreparedData& output,
+    static FormatterStatus PrepareInput(
+        const Object& input,
+        PreparedInput& output,
         string& error
     );
 
-    static FormatterStatus HandleArray(
-        const Array& input,
-        const Object& details,
-        PreparedData& output,
+    static FormatterStatus PrepareInstruction(
+        const Object& instruction,
+        PreparedInstruction& output,
+        size_t instructionIndex,
+        size_t inputsCount,
         string& error
     );
 
-    static FormatterStatus HandleTree(
-        const Array& input,
-        const Object& details,
-        PreparedData& output,
+    static FormatterStatus PrepareResult(
+        const Object& result,
+        PreparedResult& output,
+        size_t instructionsCount,
         string& error
     );
 };

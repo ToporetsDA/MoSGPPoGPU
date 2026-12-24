@@ -1,53 +1,71 @@
-
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
 
-const OpenCLOption = require('../../js/options/openCL')
+// Безпосереднє підключення C++ Native Plugin.
+const native = require('../../build/Release/gpu_native.node')
 
-const main = async () => {
+// Шлях до OpenCL C ядер.
+const kernelPath = path.resolve(
+    __dirname,
+    '../../kernels/compute.cl'
+)
 
-    const option = new OpenCLOption({
-        slotCount: 2
-    })
-    try {
-        // Інформація про пристрої.
-        console.dir(option.getInfo(), { depth: null })
+const kernelSource = fs.readFileSync(
+    kernelPath,
+    'utf8'
+)
 
-        // Ініціалізація.
-        const devices = option.initialize()
-        assert.ok(devices.platforms.length > 0)
-        console.log('OpenCLBackend initialized.')
+// 1. Перевіряємо доступні OpenCL-пристрої.
 
-        // Тестові дані.
-        const a = new Int32Array([1, 2, 3, 4, 5])
-        const b = new Int32Array([10, 20, 30, 40, 50])
+const info = native.getOpenCLDevices()
 
-        // Виконання через загальний інтерфейс.
-        const result = await option.execute({
-            operation: 'addArrays',
-            structure: 'array',
-            details: {
-                nodeType: 'any'
-            },
-            input: [
-                { a, b }
-            ]
-        })
+console.dir(info, { depth: null })
 
-        // Перевірка.
-        assert.deepEqual(
-            Array.from(result),
-            [11, 22, 33, 44, 55]
-        )
+assert.equal(
+    info.status,
+    0,
+    'Failed to retrieve OpenCL platform information.'
+)
 
-        console.log('OpenCLBackend execution successful.')
-    }
-    finally {
-        option.dispose()
-        console.log('OpenCLBackend disposed.')
+const devices = info.platforms.flatMap(
+    platform => platform.devices
+)
+
+assert.ok(
+    devices.length > 0,
+    'No OpenCL GPU devices found.'
+)
+
+console.log('OpenCL GPU devices detected.')
+
+// 2. Ініціалізуємо OpenCL-сесію.
+
+let initialized = false
+
+try {
+    const result = native.initializeOpenCL(
+        kernelSource,
+        2
+    )
+
+    assert.equal(
+        result.status,
+        0,
+        result.error || 'OpenCL initialization failed.'
+    )
+
+    initialized = true
+
+    console.log('OpenCL session initialized.')
+    console.log('Execution slots: 2')
+    console.log('OpenCL kernels compiled successfully.')
+}
+finally {
+    // 3. Звільняємо ресурси.
+
+    if (initialized) {
+        native.disposeOpenCL()
+        console.log('OpenCL session disposed.')
     }
 }
-
-main().catch(error => {
-    console.error('Test failed:', error)
-    process.exitCode = 1
-})

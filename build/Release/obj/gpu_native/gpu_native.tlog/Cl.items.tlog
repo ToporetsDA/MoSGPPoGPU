@@ -2,6 +2,7 @@ C:\MyProjects\MoSGPPoGPU\src\data\InputFormatter.cpp;C:\MyProjects\MoSGPPoGPU\bu
 C:\MyProjects\MoSGPPoGPU\src\data\OutputFormatter.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\data\OutputFormatter.obj
 C:\MyProjects\MoSGPPoGPU\src\openCL\getInfoGPU.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\openCL\getInfoGPU.obj
 C:\MyProjects\MoSGPPoGPU\src\openCL\openCLSession.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\openCL\openCLSession.obj
+C:\MyProjects\MoSGPPoGPU\src\openCL\OperationDispatcher.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\openCL\OperationDispatcher.obj
 C:\MyProjects\MoSGPPoGPU\src\plugin.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\plugin.obj
-C:\MyProjects\MoSGPPoGPU\src\workers\addArraysOpenCLWorker.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\workers\addArraysOpenCLWorker.obj
+C:\MyProjects\MoSGPPoGPU\src\workers\computeTaskWorker.cpp;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\src\workers\computeTaskWorker.obj
 C:\MyProjects\MoSGPPoGPU\node_modules\node-gyp\src\win_delay_load_hook.cc;C:\MyProjects\MoSGPPoGPU\build\Release\obj\gpu_native\win_delay_load_hook.obj

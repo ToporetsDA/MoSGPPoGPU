@@ -1,7 +1,10 @@
 #pragma once
 
 #include "ExecutionSlot.h"
+#include "../data/PreparedData.h"
+#include "OperationDispatcher.h"
 
+#include <cstring>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -25,6 +28,10 @@ public:
         InvalidSlotCount = 103,
         OutputAllocationFailed = 104,
         AlreadyInitialized = 105,
+        // Перевірка структури ComputeTask.
+        InvalidInstruction = 106,
+        InvalidOperand = 107,
+        InvalidResult = 108,
         // Ініціалізація OpenCL.
         NoOpenCLPlatform = 200,
         NoGPUFound = 201,
@@ -75,6 +82,12 @@ public:
         const vector<int32_t>& inputA,
         const vector<int32_t>& inputB,
         vector<int32_t>& output,
+        string& error
+    );
+
+    StatusCode ExecuteComputeTask(
+        const PreparedComputeTask& task,
+        ResultData& output,
         string& error
     );
 
@@ -167,6 +180,4 @@ private:
     condition_variable slotsAvailable_;
 
     bool initialized_ = false;
-
-    
 };

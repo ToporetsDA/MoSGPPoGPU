@@ -12,6 +12,113 @@ namespace {
     ) {
         error = message + " OpenCL error: " + to_string(status);
     }
+
+    // Метадані буфера, доступного під час виконання ComputeTask.
+    struct RuntimeValueInfo {
+        OperationOperandInfo operation;
+        // Індекс у ExecutionSlot::buffers.
+        size_t bufferIndex = 0;
+    };
+
+    // Розмір одного елемента фіксованого типу.
+    size_t GetGpuElementSize(const GpuValueType type) {
+        switch (type) {
+            case GpuValueType::Int32: {
+                return sizeof(int32_t);
+            }
+            case GpuValueType::Int64: {
+                return sizeof(int64_t);
+            }
+            case GpuValueType::Float32: {
+                return sizeof(float);
+            }
+            case GpuValueType::Boolean: {
+                return sizeof(uint8_t);
+            }
+            case GpuValueType::String: {
+                return 0;
+            }
+        }
+        return 0;
+    }
+
+    // Перевірка розміру підготовленого входу.
+    bool GetPreparedBufferSize(
+        const PreparedBuffer& data,
+        size_t& outputBytes,
+        string& error
+    ) {
+
+        outputBytes = 0;
+
+        // Рядки зберігаються у спільному UTF-8 буфері.
+        // elementCount тут означає кількість рядків, а не байтів.
+        if (data.valueType == GpuValueType::String) {
+
+            if (
+                data.elementCount == numeric_limits<size_t>::max() ||
+                data.stringOffsets.size() != data.elementCount + 1
+            ) {
+                error = "Invalid string offsets.";
+                return false;
+            }
+            if (
+                data.stringOffsets.empty() ||
+                data.stringOffsets.front() != 0 ||
+                data.stringOffsets.back() != data.valueBytes.size()
+            ) {
+                error = "Invalid string buffer boundaries.";
+                return false;
+            }
+
+            for (size_t i = 1; i < data.stringOffsets.size(); ++i) {
+                if (data.stringOffsets[i] < data.stringOffsets[i - 1]) {
+                    error = "String offsets must be non-decreasing.";
+                    return false;
+                }
+            }
+
+            outputBytes = data.valueBytes.size();
+            return true;
+        }
+
+        const size_t elementSize = GetGpuElementSize(data.valueType);
+
+        if (elementSize == 0) {
+            error = "Unsupported input value type.";
+            return false;
+        }
+        if (
+            data.elementCount >
+            numeric_limits<size_t>::max() / elementSize
+        ) {
+            error = "Input buffer size overflow.";
+            return false;
+        }
+
+        outputBytes = data.elementCount * elementSize;
+
+        if (outputBytes != data.valueBytes.size()) {
+            error = "Input buffer byte count does not match element count.";
+            return false;
+        }
+
+        return true;
+    }
+
+    // Перевірка можливості передавання розміру через cl_uint.
+    bool ToClUint(
+        const size_t value,
+        cl_uint& output
+    ) {
+
+        if (value > numeric_limits<cl_uint>::max()) {
+            return false;
+        }
+
+        output = static_cast<cl_uint>(value);
+        return true;
+    }
 }
 
 // Free res. at session's end
@@ -119,7 +226,6 @@ int OpenCLSession::CreateExecutionSlot(
     );
 
     if (status != CL_SUCCESS || slot.queue == nullptr) {
-
         SetOpenCLError(
             error,
             "Failed to create OpenCL command queue.",
@@ -657,227 +763,682 @@ void OpenCLSession::ReleaseSlot(ExecutionSlot* slot) {
     slotsAvailable_.notify_one();
 }
 
-// Виконання додавання масивів.
-int OpenCLSession::AddArrays(
-    const vector<int32_t>& inputA,
-    const vector<int32_t>& inputB,
-    vector<int32_t>& output,
+OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
+    const PreparedComputeTask& task,
+    ResultData& output,
     string& error
 ) {
 
     error.clear();
+    output = ResultData{};
 
     if (!initialized_) {
         error = "OpenCL session is not initialized.";
         return SessionNotInitialized;
     }
-    if (inputA.size() != inputB.size()) {
-        error = "Input arrays have different lengths.";
+    if (task.instructions.empty()) {
+        error = "ComputeTask contains no instructions.";
         return InvalidInput;
     }
-    if (inputA.empty()) {
-        output.clear();
-        return Success;
-    }
 
-    const size_t count = inputA.size();
-    if (count > numeric_limits<cl_uint>::max()) {
-        error = "Input array is too large for this kernel.";
+    // Індекси операндів та кінцевого результату мають тип int32.
+    if (
+        task.inputs.size() > static_cast<size_t>(numeric_limits<int32_t>::max()) ||
+        task.instructions.size() > static_cast<size_t>(numeric_limits<int32_t>::max())
+    ) {
+        error = "ComputeTask contains too many inputs or instructions.";
         return InputTooLarge;
     }
-    if (count > numeric_limits<size_t>::max() / sizeof(cl_int)) {
-        error = "Input array is too large.";
+    if (
+        task.inputs.size() >
+        numeric_limits<size_t>::max() - task.instructions.size()
+    ) {
+        error = "ComputeTask buffer index overflow.";
         return InputTooLarge;
     }
 
-    const size_t bytes = count * sizeof(cl_int);
-
-    // Prepare output array
     try {
-        output.resize(count);
+
+        // ========================================
+        // 1. Захоплення ExecutionSlot.
+        // ========================================
+
+        ExecutionSlot* slot = AcquireSlot();
+
+        if (slot == nullptr) {
+            error = "No available OpenCL execution slot.";
+            return ExecutionSlotUnavailable;
+        }
+
+        // Якщо відбувся запуск kernel, але метод завершився
+        // раніше за фінальне читання, очікуємо завершення черги.
+        bool pendingCommands = false;
+
+        auto releaseSlot = [this, &pendingCommands](
+            ExecutionSlot* current
+        ) {
+            if (
+                current != nullptr &&
+                pendingCommands &&
+                current->queue != nullptr
+            ) {
+                clFinish(current->queue);
+            }
+            ReleaseSlot(current);
+        };
+
+        // Гарантоване повернення слота навіть у разі помилки.
+        unique_ptr<ExecutionSlot, decltype(releaseSlot)> slotGuard(
+            slot,
+            releaseSlot
+        );
+
+        // ========================================
+        // 2. Початкові входи.
+        // ========================================
+
+        vector<RuntimeValueInfo> inputValues;
+        inputValues.reserve(task.inputs.size());
+
+        int status = Success;
+
+        for (size_t i = 0; i < task.inputs.size(); ++i) {
+
+            const PreparedInput& input = task.inputs[i];
+
+            // Перевіряємо структуру скаляра.
+            if (
+                input.type == ComputeDataType::Val &&
+                input.data.elementCount != 1
+            ) {
+                error = "Input " + to_string(i) + " is marked as a scalar but does not contain one element.";
+                return InvalidInput;
+            }
+
+            size_t bytes = 0;
+
+            if (!GetPreparedBufferSize(input.data, bytes, error)) {
+                error = "Input " + to_string(i) + ": " + error;
+                return InvalidInput;
+            }
+
+            // Навіть порожній логічний масив отримує мінімальний
+            // фізичний буфер. Kernel для нього не запускатиметься.
+            const size_t allocationBytes = max(bytes, size_t{1});
+
+            status = EnsureBuffer(
+                *slot,
+                i,
+                allocationBytes,
+                CL_MEM_READ_ONLY,
+                error
+            );
+
+            if (status != Success) {
+                return static_cast<StatusCode>(status);
+            }
+
+            // Порожні дані передавати не потрібно.
+            if (bytes > 0) {
+
+                status = WriteBuffer(
+                    *slot,
+                    i,
+                    bytes,
+                    input.data.valueBytes.data(),
+                    error
+                );
+
+                if (status != Success) {
+                    return static_cast<StatusCode>(status);
+                }
+            }
+
+            RuntimeValueInfo value;
+
+            value.operation.dataType = input.type;
+            value.operation.valueType = input.data.valueType;
+            value.operation.elementCount = input.data.elementCount;
+            value.bufferIndex = i;
+
+            // Для ancestorAccess потрібні фактичні значення
+            // двох Int32-скалярів nodeCount та userCount.
+            if (
+                input.type == ComputeDataType::Val &&
+                input.data.valueType == GpuValueType::Int32
+            ) {
+
+                if (input.data.valueBytes.size() != sizeof(int32_t)) {
+                    error = "Invalid Int32 scalar input.";
+                    return InvalidInput;
+                }
+
+                memcpy(
+                    &value.operation.int32ScalarValue,
+                    input.data.valueBytes.data(),
+                    sizeof(int32_t)
+                );
+
+                value.operation.hasInt32ScalarValue = true;
+            }
+
+            inputValues.push_back(value);
+        }
+
+        // Тут зберігаються метадані результатів усіх інструкцій.
+        // GPU-буфери фізично розташовані у slot->buffers.
+        vector<RuntimeValueInfo> instructionValues(
+            task.instructions.size()
+        );
+
+        // ========================================
+        // Допоміжне отримання операнда.
+        // ========================================
+
+        auto resolveOperand = [&](
+            const PreparedOperand& reference,
+            const size_t currentInstruction,
+            RuntimeValueInfo& resolved
+        ) -> bool {
+
+            int64_t resolvedIndex = reference.index;
+
+            switch (reference.space) {
+                // Початковий вхід.
+                case OperandSpace::Input: {
+
+                    if (resolvedIndex < 0) {
+                        error = "Input operand index cannot be negative.";
+                        return false;
+                    }
+                    if (
+                        static_cast<uint64_t>(resolvedIndex) >=
+                        inputValues.size()
+                    ) {
+                        error = "Input operand index is out of range.";
+                        return false;
+                    }
+
+                    resolved = inputValues[
+                        static_cast<size_t>(resolvedIndex)
+                    ];
+
+                    return true;
+                }
+                // Результат попередньої інструкції.
+                case OperandSpace::InstructionOutput: {
+
+                    // Від'ємний індекс відносний:
+                    // -1 — попередня інструкція,
+                    // -2 — дві інструкції тому.
+                    if (resolvedIndex < 0) {
+                        resolvedIndex = static_cast<int64_t>(currentInstruction) + resolvedIndex;
+                    }
+                    // Дозволяємо звернення лише до вже виконаних
+                    // інструкцій.
+                    if (
+                        resolvedIndex < 0 ||
+                        static_cast<uint64_t>(resolvedIndex) >= currentInstruction
+                    ) {
+                        error = "Instruction operand must reference " "an earlier instruction.";
+                        return false;
+                    }
+
+                    resolved = instructionValues[
+                        static_cast<size_t>(resolvedIndex)
+                    ];
+
+                    return true;
+                }
+                default: {
+                    error = "Unknown operand space.";
+                    return false;
+                }
+            }
+        };
+
+        // ========================================
+        // 3. Послідовне виконання інструкцій.
+        // ========================================
+
+        for (size_t i = 0; i < task.instructions.size(); ++i) {
+
+            const PreparedInstruction& instruction = task.instructions[i];
+
+            // ----------------------------------------
+            // 3.1. Розв'язуємо посилання на операнди.
+            // ----------------------------------------
+
+            vector<RuntimeValueInfo> resolvedOperands;
+            vector<OperationOperandInfo> operandInfos;
+
+            resolvedOperands.reserve(instruction.inputs.size());
+            operandInfos.reserve(instruction.inputs.size());
+
+            for (const PreparedOperand& reference : instruction.inputs) {
+
+                RuntimeValueInfo operand;
+
+                if (!resolveOperand(reference, i, operand)) {
+                    error = "Instruction " + to_string(i) + ": " + error;
+                    return InvalidOperand;
+                }
+
+                resolvedOperands.push_back(operand);
+                operandInfos.push_back(operand.operation);
+            }
+
+            // ----------------------------------------
+            // 3.2. Визначаємо спосіб виконання.
+            // ----------------------------------------
+
+            OperationDescriptor descriptor;
+
+            if (!OperationDispatcher::Resolve(
+                instruction,
+                operandInfos,
+                descriptor,
+                error
+            )) {
+
+                error = "Instruction " + to_string(i) + ": " + error;
+                return InvalidInstruction;
+            }
+
+            cl_uint workItemCount = 0;
+
+            if (!ToClUint(
+                descriptor.workItemCount,
+                workItemCount
+            )) {
+                error = "Instruction " + to_string(i) + " exceeds OpenCL work-item count limits.";
+                return InputTooLarge;
+            }
+
+            // ----------------------------------------
+            // 3.3. Підготовка вихідного буфера.
+            // ----------------------------------------
+
+            const size_t outputBufferIndex = task.inputs.size() + i;
+            const size_t elementSize = GetGpuElementSize(descriptor.outputValueType);
+
+            if (elementSize == 0) {
+                error = "Instruction " + to_string(i) + " produces an unsupported output value type.";
+                return InvalidInput;
+            }
+            if (
+                descriptor.workItemCount >
+                numeric_limits<size_t>::max() / elementSize
+            ) {
+                error = "Instruction output buffer size overflow.";
+                return InputTooLarge;
+            }
+
+            const size_t outputBytes = descriptor.workItemCount * elementSize;
+
+            status = EnsureBuffer(
+                *slot,
+                outputBufferIndex,
+                max(outputBytes, size_t{1}),
+                CL_MEM_READ_WRITE,
+                error
+            );
+
+            if (status != Success) {
+                return static_cast<StatusCode>(status);
+            }
+
+            RuntimeValueInfo instructionOutput;
+
+            instructionOutput.operation.dataType = instruction.outputType;
+            instructionOutput.operation.valueType = instruction.outputValueType;
+            instructionOutput.operation.elementCount = descriptor.workItemCount;
+            instructionOutput.bufferIndex = outputBufferIndex;
+
+            // Зберігаємо метадані до переходу
+            // до наступної інструкції.
+            instructionValues[i] = instructionOutput;
+
+            // Порожній результат не потребує запуску NDRange.
+            if (descriptor.workItemCount == 0) {
+                continue;
+            }
+
+            // Перевіряємо наявність усіх GPU-буферів.
+            auto getBufferMemory = [&](
+                const size_t bufferIndex
+            ) -> cl_mem {
+                if (bufferIndex >= slot->buffers.size()) {
+                    return nullptr;
+                }
+                return slot->buffers[bufferIndex].memory;
+            };
+
+            cl_mem outputMemory = getBufferMemory(outputBufferIndex);
+
+            if (outputMemory == nullptr) {
+                error = "Instruction output buffer is unavailable.";
+                return BufferCreationFailed;
+            }
+
+            for (const RuntimeValueInfo& operand : resolvedOperands) {
+                if (getBufferMemory(operand.bufferIndex) == nullptr) {
+                    error = "Instruction input buffer is unavailable.";
+                    return InvalidInput;
+                }
+            }
+
+            // ----------------------------------------
+            // 3.4. Отримання потрібного OpenCL kernel.
+            // ----------------------------------------
+
+            cl_kernel kernel = GetKernel(
+                *slot,
+                descriptor.kernelName,
+                error
+            );
+
+            if (kernel == nullptr) {
+                return KernelCreationFailed;
+            }
+
+            // ----------------------------------------
+            // 3.5. Передавання аргументів ядру.
+            // ----------------------------------------
+
+            vector<KernelArgument> arguments;
+            const cl_uint count = workItemCount;
+
+            switch (descriptor.kind) {
+
+                // ====================================
+                // Поелементна бінарна операція.
+                // ====================================
+
+                case OperationKind::ElementwiseBinary: {
+
+                    if (resolvedOperands.size() != 2) {
+                        error = "Binary operation requires two operands.";
+                        return InvalidInstruction;
+                    }
+
+                    const RuntimeValueInfo& a = resolvedOperands[0];
+                    const RuntimeValueInfo& b = resolvedOperands[1];
+                    const cl_mem aMemory = getBufferMemory(a.bufferIndex);
+                    const cl_mem bMemory = getBufferMemory(b.bufferIndex);
+                    const cl_uint aIsScalar = a.operation.dataType == ComputeDataType::Val ? 1 : 0;
+                    const cl_uint bIsScalar = b.operation.dataType == ComputeDataType::Val ? 1 : 0;
+
+                    arguments = {
+                        { sizeof(cl_mem), &aMemory },
+                        { sizeof(cl_uint), &aIsScalar },
+
+                        { sizeof(cl_mem), &bMemory },
+                        { sizeof(cl_uint), &bIsScalar },
+
+                        { sizeof(cl_mem), &outputMemory },
+                        { sizeof(cl_uint), &count }
+                    };
+
+                    break;
+                }
+
+                // ====================================
+                // Поелементна унарна операція.
+                // ====================================
+
+                case OperationKind::ElementwiseUnary: {
+
+                    if (resolvedOperands.size() != 1) {
+                        error = "Unary operation requires one operand.";
+                        return InvalidInstruction;
+                    }
+
+                    const RuntimeValueInfo& input = resolvedOperands[0];
+                    const cl_mem inputMemory = getBufferMemory(input.bufferIndex);
+                    const cl_uint inputIsScalar = (input.operation.dataType == ComputeDataType::Val)
+                            ? 1
+                            : 0;
+
+                    arguments = {
+                        { sizeof(cl_mem), &inputMemory },
+                        { sizeof(cl_uint), &inputIsScalar },
+
+                        { sizeof(cl_mem), &outputMemory },
+                        { sizeof(cl_uint), &count }
+                    };
+
+                    break;
+                }
+
+                // ====================================
+                // Спеціалізована операція has.
+                // ====================================
+
+                case OperationKind::HasInt32: {
+
+                    if (resolvedOperands.size() != 4) {
+                        error = "has operation requires four operands.";
+                        return InvalidInstruction;
+                    }
+
+                    const cl_mem candidateWeekdays = getBufferMemory(resolvedOperands[0].bufferIndex);
+                    const cl_mem selectedWeekdays = getBufferMemory(resolvedOperands[1].bufferIndex);
+                    const cl_mem selectedWeekdayOffsets = getBufferMemory(resolvedOperands[2].bufferIndex);
+                    const cl_mem candidateOwners = getBufferMemory(resolvedOperands[3].bufferIndex);
+
+                    cl_uint selectedCount = 0;
+                    cl_uint offsetsCount = 0;
+
+                    if (
+                        !ToClUint(
+                            resolvedOperands[1].operation.elementCount,
+                            selectedCount
+                        ) ||
+                        !ToClUint(
+                            resolvedOperands[2].operation.elementCount,
+                            offsetsCount
+                        )
+                    ) {
+                        error = "has input count exceeds OpenCL limits.";
+                        return InputTooLarge;
+                    }
+
+                    arguments = {
+                        { sizeof(cl_mem), &candidateWeekdays },
+                        { sizeof(cl_mem), &selectedWeekdays },
+                        { sizeof(cl_mem), &selectedWeekdayOffsets },
+                        { sizeof(cl_mem), &candidateOwners },
+                        { sizeof(cl_mem), &outputMemory },
+
+                        { sizeof(cl_uint), &count },
+                        { sizeof(cl_uint), &selectedCount },
+                        { sizeof(cl_uint), &offsetsCount }
+                    };
+
+                    break;
+                }
+
+                // ====================================
+                // Спеціалізована операція ancestorAccess.
+                // ====================================
+
+                case OperationKind::AncestorAccess: {
+
+                    if (resolvedOperands.size() != 4) {
+                        error = "ancestorAccess operation requires four operands.";
+                        return InvalidInstruction;
+                    }
+
+                    const cl_mem ownAccess = getBufferMemory(resolvedOperands[0].bufferIndex);
+                    const cl_mem parentIndices = getBufferMemory(resolvedOperands[1].bufferIndex);
+                    const cl_mem nodeCount = getBufferMemory(resolvedOperands[2].bufferIndex);
+                    const cl_mem userCount = getBufferMemory(resolvedOperands[3].bufferIndex);
+
+                    arguments = {
+                        { sizeof(cl_mem), &ownAccess },
+                        { sizeof(cl_mem), &parentIndices },
+                        { sizeof(cl_mem), &nodeCount },
+                        { sizeof(cl_mem), &userCount },
+
+                        { sizeof(cl_mem), &outputMemory },
+                        { sizeof(cl_uint), &count }
+                    };
+
+                    break;
+                }
+            }
+
+            // ----------------------------------------
+            // 3.6. Передаємо аргументи та запускаємо kernel.
+            // ----------------------------------------
+
+            status = SetKernelArguments(
+                kernel,
+                arguments,
+                error
+            );
+
+            if (status != Success) {
+                return static_cast<StatusCode>(status);
+            }
+
+            const size_t globalSize = descriptor.workItemCount;
+            cl_int openCLStatus = clEnqueueNDRangeKernel(
+                slot->queue,
+                kernel,
+                1,
+                nullptr,
+                &globalSize,
+                nullptr,
+                0,
+                nullptr,
+                nullptr
+            );
+
+            if (openCLStatus != CL_SUCCESS) {
+                SetOpenCLError(
+                    error,
+                    "Failed to enqueue kernel '" + descriptor.kernelName + "'.",
+                    openCLStatus
+                );
+                return KernelEnqueueFailed;
+            }
+
+            // Черга містить незавершені команди.
+            // Наступний kernel буде доданий після попереднього
+            // у тій самій in-order черзі.
+            pendingCommands = true;
+        }
+
+        // ========================================
+        // 4. Отримання кінцевого результату.
+        // ========================================
+
+        if (
+            task.result.index < 0 ||
+            static_cast<size_t>(task.result.index) >= instructionValues.size()
+        ) {
+            error = "Final result instruction index is out of range.";
+            return InvalidResult;
+        }
+
+        const RuntimeValueInfo& finalValue = instructionValues[static_cast<size_t>(task.result.index)];
+
+        if (
+            finalValue.operation.dataType != task.result.type ||
+            finalValue.operation.valueType != task.result.valueType
+        ) {
+            error = "Final result metadata does not match the requested result.";
+            return InvalidResult;
+        }
+
+        const size_t resultCount = finalValue.operation.elementCount;
+
+        // Перевіряємо розмірність результату.
+        if (task.result.dimension == 1) {
+            if (
+                task.result.type == ComputeDataType::Val &&
+                resultCount != 1
+            ) {
+                error = "Scalar result must contain exactly one element.";
+                return InvalidResult;
+            }
+        }
+        else if (task.result.dimension == 2) {
+
+            if (task.result.type != ComputeDataType::Array) {
+                error = "Two-dimensional result must be an array.";
+                return InvalidResult;
+            }
+            if (
+                task.result.rows != 0 &&
+                task.result.columns > numeric_limits<size_t>::max() / task.result.rows
+            ) {
+                error = "Final result dimensions overflow.";
+                return InvalidResult;
+            }
+            if (
+                task.result.rows * task.result.columns != resultCount
+            ) {
+                error = "Final result dimensions do not match its element count.";
+                return InvalidResult;
+            }
+        }
+        else {
+            error = "Unsupported final result dimension.";
+            return InvalidResult;
+        }
+
+        const size_t resultElementSize = GetGpuElementSize(finalValue.operation.valueType);
+
+        if (resultElementSize == 0) {
+            error = "String output is not supported by the current kernels.";
+            return InvalidInput;
+        }
+        if (
+            resultCount > numeric_limits<size_t>::max() / resultElementSize
+        ) {
+            error = "Final result buffer size overflow.";
+            return InputTooLarge;
+        }
+
+        const size_t resultBytes = resultCount * resultElementSize;
+
+        // Формуємо ResultData для OutputFormatter.
+        output.valueType = finalValue.operation.valueType;
+        output.elementCount = resultCount;
+        output.stringOffsets.clear();
+
+        output.valueBytes.resize(resultBytes);
+
+        // Порожній результат не потребує читання GPU-буфера.
+        if (resultBytes > 0) {
+
+            status = ReadBuffer(
+                *slot,
+                finalValue.bufferIndex,
+                resultBytes,
+                output.valueBytes.data(),
+                error
+            );
+
+            if (status != Success) {
+                return static_cast<StatusCode>(status);
+            }
+
+            // CL_TRUE означає, що фінальне читання завершилося.
+            pendingCommands = false;
+        }
+
+        return Success;
     }
     catch (const exception& exception) {
         error = exception.what();
-        return OutputAllocationFailed;
+        return InternalError;
     }
-
-    // Get free slot
-    ExecutionSlot* slot = AcquireSlot();
-    if (slot == nullptr) {
-        error = "No available OpenCL execution slot.";
-        return ExecutionSlotUnavailable;
+    catch (...) {
+        error = "Unknown ComputeTask execution error.";
+        return InternalError;
     }
-
-    // On Core-read error await completion to return
-
-    bool pendingCommands = false;
-
-    auto releaseSlot = [this, &pendingCommands](
-        ExecutionSlot* current
-    ) {
-        if (
-            current != nullptr &&
-            pendingCommands &&
-            current->queue != nullptr
-        ) {
-
-            clFinish(current->queue);
-        }
-        ReleaseSlot(current);
-    };
-
-
-    // RAII: always return slot
-    unique_ptr<ExecutionSlot, decltype(releaseSlot)> slotGuard(slot, releaseSlot);
-
-    // 1. Отримуємо потрібне ядро.
-    cl_kernel kernel = GetKernel(
-        *slot,
-        "add_arrays",
-        error
-    );
-
-    if (kernel == nullptr) {
-        return KernelCreationFailed;
-    }
-
-    // 2. Забезпечуємо буфери для операції.
-
-    int result = EnsureBuffer(
-        *slot,
-        0,
-        bytes,
-        CL_MEM_READ_ONLY,
-        error
-    );
-
-    if (result != Success) {
-        return result;
-    }
-
-    result = EnsureBuffer(
-        *slot,
-        1,
-        bytes,
-        CL_MEM_READ_ONLY,
-        error
-    );
-
-    if (result != Success) {
-        return result;
-    }
-
-    result = EnsureBuffer(
-        *slot,
-        2,
-        bytes,
-        CL_MEM_WRITE_ONLY,
-        error
-    );
-
-    if (result != Success) {
-        return result;
-    }
-
-    // Зберігаємо локальні посилання на буфери.
-    cl_mem bufferA = slot->buffers[0].memory;
-    cl_mem bufferB = slot->buffers[1].memory;
-    cl_mem bufferResult = slot->buffers[2].memory;
-    
-    // 3. Send input arrays
-
-    result = WriteBuffer(
-        *slot,
-        0,
-        bytes,
-        inputA.data(),
-        error
-    );
-
-    if (result != Success) {
-        return result;
-    }
-
-    result = WriteBuffer(
-        *slot,
-        1,
-        bytes,
-        inputB.data(),
-        error
-    );
-
-    if (result != Success) {
-        return result;
-    }
-
-    // 4. Передаємо аргументи ядру.
-
-    const cl_uint kernelCount = static_cast<cl_uint>(count);
-
-    const vector<KernelArgument> arguments = {
-
-        { sizeof(cl_mem), &bufferA },
-        { sizeof(cl_mem), &bufferB },
-        { sizeof(cl_mem), &bufferResult },
-        { sizeof(cl_uint), &kernelCount }
-    };
-
-    result = SetKernelArguments(
-        kernel,
-        arguments,
-        error
-    );
-
-    if (result != Success) {
-        return result;
-    }
-
-    // 5. Запускаємо обчислювальне ядро.
-
-    const size_t globalSize = count;
-    cl_int status = clEnqueueNDRangeKernel(
-        slot->queue,
-        kernel,
-        1,
-        nullptr,
-        &globalSize,
-        nullptr,
-        0,
-        nullptr,
-        nullptr
-    );
-
-    if (status != CL_SUCCESS) {
-        SetOpenCLError(
-            error,
-            "Failed to enqueue OpenCL kernel.",
-            status
-        );
-        return KernelEnqueueFailed;
-    }
-
-    pendingCommands = true;
-
-    // 6. Отримуємо результат.
-
-    result = ReadBuffer(
-        *slot,
-        2,
-        bytes,
-        output.data(),
-        error
-    );
-
-    if (result != Success) {
-        return result;
-    }
-
-// CL_TRUE означає, що читання завершилося.
-pendingCommands = false;
-
-    // CL_TRUE означає, що читання завершилось до повернення з clEnqueueReadBuffer.
-
-    pendingCommands = false;
-
-    return Success;
 }

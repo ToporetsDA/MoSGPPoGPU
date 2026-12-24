@@ -1,12 +1,16 @@
 const { collectUniqueObjects } = require('./notifications/collectUniqueObjects')
-const { selectActivityNotificationRecipients } = require('./notifications/typeSpecific/selectActivityNotificationRecipients')
+const {
+    selectActivityNotificationRecipientsGPU
+} = require('./notifications/typeSpecific/selectActivityNotificationRecipients')
+const {
+    selectActivityNotificationRecipientsCPU
+} = require('./cpu/selectActivityNotificationRecipients')
 const {
     compareNotificationMatrices,
     reconcileNotificationComparisonWithBuffer
 } = require('./notifications/compareNotificationMatrices')
 const { applyNotificationMatrix } = require('./notifications/notificationBuffer')
 const { buildNotificationDispatchMatrix } = require('./notifications/buildNotificationDispatchMatrix')
-const { dispatchNotificationMatrix } = require('./notifications/dispatchNotificationMatrix')
 
 // Один повний цикл перевірки сповіщень
 const runActivityNotificationCycle = async ({
@@ -17,7 +21,6 @@ const runActivityNotificationCycle = async ({
     searchByField,
 
     onlineUsers,
-    clients,
 
     now,
     period,
@@ -25,10 +28,9 @@ const runActivityNotificationCycle = async ({
     buffer,
     previousMatrices,
 
-    isSocketOpen,
-    sendNotification,
+    onLogin = false,
 
-    onLogin = false
+    callGPU = null
 }) => {
 
     if (!(previousMatrices instanceof Map)) {
@@ -76,7 +78,24 @@ const runActivityNotificationCycle = async ({
         // 4. Визначаємо потенційних отримувачів.
         // це друга GPU операція
 
-        const recipientSelection = await selectActivityNotificationRecipientsGPU({
+        let recipientSelection
+
+        if (callGPU) {
+
+            recipientSelection = await selectActivityNotificationRecipientsGPU({
+                    trees,
+                    byField,
+                    onlineUsers,
+                    conditionResult,
+                    now,
+                    period,
+                    notificationType: notificationType.type
+                },
+                callGPU
+            )
+        }
+        else {
+            recipientSelection = await selectActivityNotificationRecipientsCPU({
                 trees,
                 byField,
                 onlineUsers,
@@ -84,9 +103,8 @@ const runActivityNotificationCycle = async ({
                 now,
                 period,
                 notificationType: notificationType.type
-            },
-            callGPU
-        )
+            })
+        }
 
         // 5. Порівнюємо поточний стан.
         //
@@ -161,18 +179,7 @@ const runActivityNotificationCycle = async ({
         buffer
     })
 
-    // 9. Один виклик доставки для всіх типів.
-
-    const deliveryReport = await dispatchNotificationMatrix({
-        dispatchMatrix,
-        buffer,
-        onlineUsers,
-        clients,
-        isSocketOpen,
-        sendNotification
-    })
-
-    // 10. Зберігаємо матриці після завершення циклу.
+    // 9. Зберігаємо матриці після завершення циклу.
 
     if (!onLogin) {
 
@@ -184,13 +191,7 @@ const runActivityNotificationCycle = async ({
         }
     }
 
-    return {
-        activityCount: objects.length,
-        typeResults,
-        dispatchMatrix,
-        deliveryReport,
-        onLogin
-    }
+    return dispatchMatrix
 }
 
 module.exports = {

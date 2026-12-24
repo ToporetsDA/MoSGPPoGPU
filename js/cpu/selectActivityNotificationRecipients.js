@@ -76,7 +76,7 @@ const intersectAccess = (parentIds, currentIds) => {
 }
 
 // Основний метод відбору отримувачів.
-const selectActivityNotificationRecipients = ({
+const selectActivityNotificationRecipientsCPU = ({
     trees,
     byField,
     onlineUsers,
@@ -278,5 +278,5 @@ const selectActivityNotificationRecipients = ({
 }
 
 module.exports = {
-    selectActivityNotificationRecipients
+    selectActivityNotificationRecipientsCPU
 }

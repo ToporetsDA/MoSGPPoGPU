@@ -151,11 +151,14 @@
     <ClCompile Include="..\src\openCL\openCLSession.cpp">
       <ObjectFileName>$(IntDir)\src\openCL\openCLSession.obj</ObjectFileName>
     </ClCompile>
+    <ClCompile Include="..\src\openCL\OperationDispatcher.cpp">
+      <ObjectFileName>$(IntDir)\src\openCL\OperationDispatcher.obj</ObjectFileName>
+    </ClCompile>
     <ClCompile Include="..\src\plugin.cpp">
       <ObjectFileName>$(IntDir)\src\plugin.obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="..\src\workers\addArraysOpenCLWorker.cpp">
-      <ObjectFileName>$(IntDir)\src\workers\addArraysOpenCLWorker.obj</ObjectFileName>
+    <ClCompile Include="..\src\workers\computeTaskWorker.cpp">
+      <ObjectFileName>$(IntDir)\src\workers\computeTaskWorker.obj</ObjectFileName>
     </ClCompile>
     <ClCompile Include="C:\MyProjects\MoSGPPoGPU\node_modules\node-gyp\src\win_delay_load_hook.cc"/>
   </ItemGroup>

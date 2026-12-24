@@ -1,3 +1,6 @@
+/* ------ */
+/* LEGACY */
+/* ------ */
 
 // Доставка сформованої матриці сповіщень.
 // WebSocket-протокол залишається відповідальністю викликача.
@@ -7,8 +10,6 @@ const dispatchNotificationMatrix = async ({
     buffer,
     onlineUsers,
     clients,
-    isSocketOpen,
-    sendNotification
 }) => {
 
     const {

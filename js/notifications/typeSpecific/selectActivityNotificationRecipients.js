@@ -407,14 +407,23 @@ const selectActivityNotificationRecipientsGPU = async ({
     // ...
 
     const pairCount = objectCount * userCount
-    const pairEventTimes = new Float64Array(pairCount)
-    const pairDelays = new Float64Array(pairCount)
+    const pairEventTimes = new BigInt64Array(pairCount)
+    const pairDelays = new Float32Array(pairCount)
     const pairConditions = new Uint8Array(pairCount)
     const pairAccess = new Uint8Array(pairCount)
 
     for (let i = 0; i < objectCount; i++) {
 
         const eventTime = eventTimes[i] ?? 0
+
+        if (!Number.isSafeInteger(eventTime)) {
+            throw new TypeError(
+                `Invalid event timestamp at index ${i}.`
+            )
+        }
+
+        const eventTimeInt64 = BigInt(eventTime)
+
         const condition = conditions[i]
 
         const nodeIndex = activityNodeIndices[i]
@@ -423,7 +432,7 @@ const selectActivityNotificationRecipientsGPU = async ({
 
             const pairIndex = i * userCount + u
 
-            pairEventTimes[pairIndex] = eventTime
+            pairEventTimes[pairIndex] = eventTimeInt64
             pairDelays[pairIndex] = userDelays[u]
             pairConditions[pairIndex] = condition
             pairAccess[pairIndex] =
@@ -464,27 +473,27 @@ const selectActivityNotificationRecipientsGPU = async ({
         {
             data: pairEventTimes,
             type: "array",
-            valueType: "float64"
+            valueType: "int64"
         },
         {
-            data: now.getTime(),
+            data: BigInt(now.getTime()),
             type: "val",
-            valueType: "float64"
+            valueType: "int64"
         },
         {
-            data: MINUTE_MS,
+            data: Math.fround(MINUTE_MS),
             type: "val",
-            valueType: "float64"
+            valueType: "float32"
         },
         {
             data: pairDelays,
             type: "array",
-            valueType: "float64"
+            valueType: "float32"
         },
         {
-            data: period,
+            data: Math.fround(period),
             type: "val",
-            valueType: "float64"
+            valueType: "float32"
         },
         {
             data: pairConditions,
@@ -495,28 +504,34 @@ const selectActivityNotificationRecipientsGPU = async ({
             data: pairAccess,
             type: "array",
             valueType: "boolean"
+        },
+        {
+            // Нуль для перевірки diffMinutes < 0.
+            data: Math.fround(0),
+            type: "val",
+            valueType: "float32"
         }
     ]
 
     const instructionsGPU = [
         {
-            // (1) subtract: eventTime - nowTime
+            // (1) subtract: eventTime - nowTime -> Int64.
             operation: "subtract",
             input: [[0,0], [0,1]],
             outputType: "array",
-            outputValueType: "float64"
+            outputValueType: "int64"
         },
         {
-            // (2) divide: diff / MINUTE_MS
+            // (2) divide: diff / MINUTE_MS -> Float32 minutes.
             operation: "divide",
             input: [[1,-1], [0,2]],
             outputType: "array",
-            outputValueType: "float64"
+            outputValueType: "float32"
         },
         {
-            // (3) less: diffMinutes < 0
+            // (3) less: diffMinutes < 0.
             operation: "less",
-            input: [[1,-1], [0,1]],
+            input: [[1,-1], [0,7]],
             outputType: "array",
             outputValueType: "boolean"
         },
@@ -528,11 +543,11 @@ const selectActivityNotificationRecipientsGPU = async ({
             outputValueType: "boolean"
         },
         {
-            // (5) subtract: userDelay - period
+            // (5) subtract: userDelay - period.
             operation: "subtract",
             input: [[0,3], [0,4]],
             outputType: "array",
-            outputValueType: "float64"
+            outputValueType: "float32"
         },
         {
             // (6) bigger: diffMinutes > lowerBound

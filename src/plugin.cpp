@@ -6,16 +6,7 @@
 #include "opencl/OpenCLSession.h"
 #include "opencl/getInfoGPU.h"
 
-#include "workers/AddArraysOpenCLWorker.h"
-
-#include <algorithm>
-#include <exception>
-#include <limits>
-#include <memory>
-#include <mutex>
-#include <string>
-#include <cstring>
-#include <vector>
+#include "workers/computeTaskWorker.h"
 
 namespace {
 
@@ -72,13 +63,223 @@ namespace {
 
 }
 
-// Тимчасова функція перевірки InputFormatter.
-// Тимчасова функція перевірки InputFormatter.
-Value TestPrepareInput(const CallbackInfo& info) {
+namespace {
+
+// Назва типу даних.
+
+const char* GetComputeDataTypeName(
+    const ComputeDataType type
+) {
+    switch (type) {
+        case ComputeDataType::Val:
+            return "val";
+
+        case ComputeDataType::Array:
+            return "array";
+    }
+
+    return "unknown";
+}
+
+
+// Назва типу значень.
+
+const char* GetGpuValueTypeName(
+    const GpuValueType type
+) {
+    switch (type) {
+        case GpuValueType::Int32:
+            return "int32";
+
+        case GpuValueType::Int64:
+            return "int64";
+
+        case GpuValueType::Float32:
+            return "float32";
+
+        case GpuValueType::Boolean:
+            return "boolean";
+
+        case GpuValueType::String:
+            return "string";
+    }
+
+    return "unknown";
+}
+
+
+// Створення стандартної відповіді тестового методу.
+
+Object MakeFormatterTestResponse(
+    Env env,
+    const FormatterStatus status,
+    const string& error
+) {
+    Object response = Object::New(env);
+
+    response.Set(
+        "success",
+        Boolean::New(env, status == FormatterStatus::Success)
+    );
+
+    response.Set(
+        "status",
+        Number::New(env, static_cast<int>(status))
+    );
+
+    if (error.empty()) {
+        response.Set("error", env.Null());
+    }
+    else {
+        response.Set("error", String::New(env, error));
+    }
+
+    return response;
+}
+
+
+// Перетворення бінарних даних у JS-масив байтів.
+
+Array BytesToJsArray(
+    Env env,
+    const vector<uint8_t>& bytes
+) {
+    Array result = Array::New(
+        env,
+        static_cast<uint32_t>(bytes.size())
+    );
+
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        result.Set(
+            static_cast<uint32_t>(i),
+            Number::New(env, bytes[i])
+        );
+    }
+
+    return result;
+}
+
+// Перетворення зміщень рядків у JS-масив.
+
+Array OffsetsToJsArray(
+    Env env,
+    const vector<size_t>& offsets
+) {
+    Array result = Array::New(
+        env,
+        static_cast<uint32_t>(offsets.size())
+    );
+
+    for (size_t i = 0; i < offsets.size(); ++i) {
+        result.Set(
+            static_cast<uint32_t>(i),
+            Number::New(
+                env,
+                static_cast<double>(offsets[i])
+            )
+        );
+    }
+
+    return result;
+}
+
+// Перевірка невід'ємного цілого числа для тестових даних.
+
+bool ReadTestSize(
+    const Value& value,
+    size_t& output
+) {
+    if (!value.IsNumber()) {
+        return false;
+    }
+
+    const double number = value.As<Number>().DoubleValue();
+
+    if (
+        !isfinite(number) ||
+        floor(number) != number ||
+        number < 0 ||
+        number > numeric_limits<uint32_t>::max()
+    ) {
+        return false;
+    }
+
+    output = static_cast<size_t>(number);
+
+    return true;
+}
+
+// Читання тестового JS-масиву байтів.
+
+bool ReadTestBytes(
+    const Value& value,
+    vector<uint8_t>& output
+) {
+    if (!value.IsArray()) {
+        return false;
+    }
+
+    Array array = value.As<Array>();
+
+    output.clear();
+    output.reserve(array.Length());
+
+    for (uint32_t i = 0; i < array.Length(); ++i) {
+
+        size_t byte = 0;
+
+        if (
+            !ReadTestSize(array.Get(i), byte) ||
+            byte > numeric_limits<uint8_t>::max()
+        ) {
+            return false;
+        }
+
+        output.push_back(static_cast<uint8_t>(byte));
+    }
+
+    return true;
+}
+
+// Читання тестового JS-масиву зміщень рядків.
+
+bool ReadTestOffsets(
+    const Value& value,
+    vector<size_t>& output
+) {
+    if (!value.IsArray()) {
+        return false;
+    }
+
+    Array array = value.As<Array>();
+
+    output.clear();
+    output.reserve(array.Length());
+
+    for (uint32_t i = 0; i < array.Length(); ++i) {
+
+        size_t offset = 0;
+
+        if (!ReadTestSize(array.Get(i), offset)) {
+            return false;
+        }
+
+        output.push_back(offset);
+    }
+
+    return true;
+}
+
+}
+
+// Тест InputFormatter::Prepare().
+// Приймає один ComputeTask.
+// Повертає діагностичне представлення PreparedComputeTask.
+
+Value TestPrepareComputeTask(const CallbackInfo& info) {
 
     Env env = info.Env();
 
-    // Перевіряємо аргумент.
     if (
         info.Length() != 1 ||
         !info[0].IsObject() ||
@@ -87,422 +288,182 @@ Value TestPrepareInput(const CallbackInfo& info) {
     ) {
         TypeError::New(
             env,
-            "Expected a ComputeTask object."
+            "Expected one ComputeTask object."
         ).ThrowAsJavaScriptException();
         return env.Null();
     }
 
-    PreparedData prepared;
+    PreparedComputeTask prepared;
     string error;
 
-    // Викликаємо форматувальник.
-    FormatterStatus status = InputFormatter::Prepare(
+    const FormatterStatus status = InputFormatter::Prepare(
         info[0].As<Object>(),
         prepared,
         error
     );
 
-    // Формуємо результат для JavaScript.
-    Object result = Object::New(env);
-    result.Set(
-        "status",
-        Number::New(env, static_cast<int>(status))
-    );
-    result.Set(
-        "error",
-        error.empty()
-            ? env.Null()
-            : String::New(env, error)
+    Object response = MakeFormatterTestResponse(
+        env,
+        status,
+        error
     );
     if (status != FormatterStatus::Success) {
-        return result;
+        return response;
     }
 
-    if (prepared.arrays.empty()) {
-        Error::New(
-            env,
-            "No prepared arrays found."
-        ).ThrowAsJavaScriptException();
+    // Початкові входи.
 
-        return env.Null();
-    }
-
-    const PreparedArray& preparedArray = prepared.arrays.front();
-
-    // Повертаємо інформацію про всі підготовлені масиви.
-    Array preparedArrays = Array::New(env, prepared.arrays.size());
-
-    for (size_t i = 0; i < prepared.arrays.size(); ++i) {
-
-        const PreparedArray& source = prepared.arrays[i];
-
-        Object item = Object::New(env);
-
-        item.Set("name", String::New(env, source.name));
-        item.Set(
-            "byteLength",
-            Number::New(env, static_cast<double>(source.valueBytes.size()))
-        );
-
-        string typeName;
-
-        switch (source.valueType) {
-            case GpuValueType::Int32:
-                typeName = "int32";
-                break;
-            case GpuValueType::Int64:
-                typeName = "int64";
-                break;
-            case GpuValueType::Float32:
-                typeName = "float32";
-                break;
-            case GpuValueType::Boolean:
-                typeName = "boolean";
-                break;
-            case GpuValueType::String:
-                typeName = "string";
-                break;
-            default: {
-                Error::New(
-                    env,
-                    "Unsupported prepared array value type."
-                ).ThrowAsJavaScriptException();
-
-                return env.Null();
-            }
-        }
-
-        item.Set("valueType", String::New(env, typeName));
-
-        // Повертаємо бінарне представлення для діагностичних тестів.
-        Uint8Array bytes = Uint8Array::New(
-            env,
-            source.valueBytes.size()
-        );
-
-        if (!source.valueBytes.empty()) {
-            memcpy(
-                bytes.Data(),
-                source.valueBytes.data(),
-                source.valueBytes.size()
-            );
-        }
-
-        item.Set("bytes", bytes);
-
-        // Для рядків додатково повертаємо таблицю зміщень.
-        if (source.valueType == GpuValueType::String) {
-
-            Array offsets = Array::New(
-                env,
-                source.stringOffsets.size()
-            );
-
-            for (size_t j = 0; j < source.stringOffsets.size(); ++j) {
-                offsets.Set(
-                    static_cast<uint32_t>(j),
-                    Number::New(
-                        env,
-                        static_cast<double>(source.stringOffsets[j])
-                    )
-                );
-            }
-
-            item.Set("stringOffsets", offsets);
-        }
-
-        preparedArrays.Set(static_cast<uint32_t>(i), item);
-    }
-
-    result.Set("arrays", preparedArrays);
-
-    // Повертаємо назву обчислювальної операції.
-    result.Set(
-        "operation",
-        String::New(env, prepared.operation)
+    Array inputs = Array::New(
+        env,
+        static_cast<uint32_t>(prepared.inputs.size())
     );
 
-    // Повертаємо характеристики підготовлених даних.
+    for (size_t i = 0; i < prepared.inputs.size(); ++i) {
+
+        const PreparedInput& source = prepared.inputs[i];
+        Object input = Object::New(env);
+
+        input.Set(
+            "type",
+            GetComputeDataTypeName(source.type)
+        );
+        input.Set(
+            "valueType",
+            GetGpuValueTypeName(source.data.valueType)
+        );
+        input.Set(
+            "elementCount",
+            Number::New(
+                env,
+                static_cast<double>(source.data.elementCount)
+            )
+        );
+        input.Set(
+            "valueBytes",
+            BytesToJsArray(env, source.data.valueBytes)
+        );
+        input.Set(
+            "stringOffsets",
+            OffsetsToJsArray(env, source.data.stringOffsets)
+        );
+        inputs.Set(
+            static_cast<uint32_t>(i),
+            input
+        );
+    }
+
+    // Інструкції.
+
+    Array instructions = Array::New(
+        env,
+        static_cast<uint32_t>(prepared.instructions.size())
+    );
+
+    for (size_t i = 0; i < prepared.instructions.size(); ++i) {
+
+        const PreparedInstruction& source = prepared.instructions[i];
+
+        Object instruction = Object::New(env);
+
+        instruction.Set("operation", source.operation);
+
+        instruction.Set(
+            "outputType",
+            GetComputeDataTypeName(source.outputType)
+        );
+        instruction.Set(
+            "outputValueType",
+            GetGpuValueTypeName(source.outputValueType)
+        );
+
+        Array operands = Array::New(
+            env,
+            static_cast<uint32_t>(source.inputs.size())
+        );
+
+        for (size_t j = 0; j < source.inputs.size(); ++j) {
+
+            const PreparedOperand& sourceOperand = source.inputs[j];
+            Object operand = Object::New(env);
+
+            operand.Set(
+                "space",
+                Number::New(
+                    env,
+                    static_cast<uint8_t>(sourceOperand.space)
+                )
+            );
+            operand.Set(
+                "index",
+                Number::New(env, sourceOperand.index)
+            );
+            operands.Set(
+                static_cast<uint32_t>(j),
+                operand
+            );
+        }
+
+        instruction.Set("inputs", operands);
+        instructions.Set(
+            static_cast<uint32_t>(i),
+            instruction
+        );
+    }
+
+    // Опис кінцевого результату.
+
+    Object result = Object::New(env);
+
     result.Set(
-        "elementCount",
+        "index",
+        Number::New(env, prepared.result.index)
+    );
+    result.Set(
+        "type",
+        GetComputeDataTypeName(prepared.result.type)
+    );
+    result.Set(
+        "valueType",
+        GetGpuValueTypeName(prepared.result.valueType)
+    );
+    result.Set(
+        "dimension",
+        Number::New(env, prepared.result.dimension)
+    );
+    result.Set(
+        "rows",
         Number::New(
             env,
-            static_cast<double>(prepared.elementCount)
+            static_cast<double>(prepared.result.rows)
         )
     );
     result.Set(
-        "byteLength",
+        "columns",
         Number::New(
             env,
-            static_cast<double>(preparedArray.valueBytes.size())
+            static_cast<double>(prepared.result.columns)
         )
     );
 
-    // Діагностично декодуємо підготовлені значення.
-    switch (preparedArray.valueType) {
-        // Int32: чотири байти на елемент.
-        case GpuValueType::Int32: {
+    // Підсумкове представлення.
 
-            const size_t expectedBytes = prepared.elementCount * sizeof(int32_t);
+    Object diagnostic = Object::New(env);
 
-            if (preparedArray.valueBytes.size() != expectedBytes) {
-                Error::New(
-                    env,
-                    "Invalid Int32 data size."
-                ).ThrowAsJavaScriptException();
-                return env.Null();
-            }
+    diagnostic.Set("inputs", inputs);
+    diagnostic.Set("instructions", instructions);
+    diagnostic.Set("result", result);
 
-            Int32Array values = Int32Array::New(
-                env,
-                prepared.elementCount
-            );
+    response.Set("prepared", diagnostic);
 
-            if (!preparedArray.valueBytes.empty()) {
-                memcpy(
-                    values.Data(),
-                    preparedArray.valueBytes.data(),
-                    preparedArray.valueBytes.size()
-                );
-            }
-
-            result.Set("valueType", String::New(env, "int32"));
-            result.Set("values", values);
-
-            break;
-        }
-        // Int64: вісім байтів на елемент.
-        case GpuValueType::Int64: {
-
-            const size_t expectedBytes =
-                prepared.elementCount * sizeof(int64_t);
-
-            if (preparedArray.valueBytes.size() != expectedBytes) {
-                Error::New(
-                    env,
-                    "Invalid Int64 data size."
-                ).ThrowAsJavaScriptException();
-                return env.Null();
-            }
-
-            Array values = Array::New(
-                env,
-                prepared.elementCount
-            );
-
-            for (size_t i = 0; i < prepared.elementCount; ++i) {
-
-                int64_t value = 0;
-
-                memcpy(
-                    &value,
-                    preparedArray.valueBytes.data() + i * sizeof(int64_t),
-                    sizeof(int64_t)
-                );
-
-                values.Set(
-                    static_cast<uint32_t>(i),
-                    BigInt::New(env, value)
-                );
-            }
-
-            result.Set("valueType", String::New(env, "int64"));
-            result.Set("values", values);
-
-            break;
-        }
-        // Float32: чотири байти на елемент.
-        case GpuValueType::Float32: {
-
-            const size_t expectedBytes = prepared.elementCount * sizeof(float);
-
-            if (preparedArray.valueBytes.size() != expectedBytes) {
-                Error::New(
-                    env,
-                    "Invalid Float32 data size."
-                ).ThrowAsJavaScriptException();
-                return env.Null();
-            }
-
-            Array values = Array::New(
-                env,
-                prepared.elementCount
-            );
-
-            for (size_t i = 0; i < prepared.elementCount; ++i) {
-
-                float value = 0.0f;
-
-                memcpy(
-                    &value,
-                    preparedArray.valueBytes.data() + i * sizeof(float),
-                    sizeof(float)
-                );
-
-                values.Set(
-                    static_cast<uint32_t>(i),
-                    Number::New(env, static_cast<double>(value))
-                );
-            }
-
-            result.Set("valueType", String::New(env, "float32"));
-            result.Set("values", values);
-
-            break;
-        }
-        // Boolean: один байт на елемент.
-        case GpuValueType::Boolean: {
-
-            if (preparedArray.valueBytes.size() != prepared.elementCount) {
-                Error::New(
-                    env,
-                    "Invalid Boolean data size."
-                ).ThrowAsJavaScriptException();
-                return env.Null();
-            }
-
-            Array values = Array::New(
-                env,
-                prepared.elementCount
-            );
-
-            for (size_t i = 0; i < prepared.elementCount; ++i) {
-
-                const uint8_t value = preparedArray.valueBytes[i];
-
-                if (value > 1) {
-                    Error::New(
-                        env,
-                        "Invalid Boolean value."
-                    ).ThrowAsJavaScriptException();
-                    return env.Null();
-                }
-
-                values.Set(
-                    static_cast<uint32_t>(i),
-                    Boolean::New(env, value != 0)
-                );
-            }
-
-            result.Set("valueType", String::New(env, "boolean"));
-            result.Set("values", values);
-
-            break;
-        }
-        // String: UTF-8 байти та таблиця зміщень.
-        case GpuValueType::String: {
-
-            if (preparedArray.stringOffsets.size() != prepared.elementCount + 1) {
-                Error::New(
-                    env,
-                    "Invalid string offsets count."
-                ).ThrowAsJavaScriptException();
-                return env.Null();
-            }
-
-            if (
-                preparedArray.stringOffsets.empty() ||
-                preparedArray.stringOffsets.front() != 0 ||
-                preparedArray.stringOffsets.back() != preparedArray.valueBytes.size()
-            ) {
-                Error::New(
-                    env,
-                    "Invalid string offsets boundaries."
-                ).ThrowAsJavaScriptException();
-                return env.Null();
-            }
-
-            Array values = Array::New(
-                env,
-                prepared.elementCount
-            );
-            Array offsets = Array::New(
-                env,
-                preparedArray.stringOffsets.size()
-            );
-
-            // Відновлюємо кожний рядок за його межами.
-            for (size_t i = 0; i < prepared.elementCount; ++i) {
-
-                const size_t start = preparedArray.stringOffsets[i];
-                const size_t end = preparedArray.stringOffsets[i + 1];
-
-                if (start > end || end > preparedArray.valueBytes.size()) {
-                    Error::New(
-                        env,
-                        "Invalid string offset."
-                    ).ThrowAsJavaScriptException();
-                    return env.Null();
-                }
-
-                string decoded;
-                if (end > start) {
-                    decoded.assign(
-                        reinterpret_cast<const char*>(
-                            preparedArray.valueBytes.data() + start
-                        ),
-                        end - start
-                    );
-                }
-                values.Set(
-                    static_cast<uint32_t>(i),
-                    String::New(env, decoded)
-                );
-            }
-
-            // Повертаємо зміщення для перевірки в тестах.
-            for (size_t i = 0; i < preparedArray.stringOffsets.size(); ++i) {
-                offsets.Set(
-                    static_cast<uint32_t>(i),
-                    Number::New(
-                        env,
-                        static_cast<double>(preparedArray.stringOffsets[i])
-                    )
-                );
-            }
-
-            result.Set("valueType", String::New(env, "string"));
-            result.Set("values", values);
-            result.Set("stringOffsets", offsets);
-
-            break;
-        }
-        default: {
-            Error::New(
-                env,
-                "Unsupported diagnostic value type."
-            ).ThrowAsJavaScriptException();
-            return env.Null();
-        }
-    }
-
-    // Повертаємо позиції вузлів дерева.
-    if (prepared.structure == DataStructure::Tree) {
-
-        Array positions = Array::New(env, prepared.treePositions.size());
-
-        for (size_t i = 0; i < prepared.treePositions.size(); ++i) {
-
-            const auto& position = prepared.treePositions[i];
-
-            Object item = Object::New(env);
-
-            item.Set("rootIndex", Number::New(env, position.rootIndex));
-            item.Set("parentIndex", Number::New(env, position.parentIndex));
-            item.Set("childIndex", Number::New(env, position.childIndex));
-
-            positions.Set(static_cast<uint32_t>(i), item);
-        }
-
-        result.Set("positions", positions);
-        result.Set("backTrace", Boolean::New(env, prepared.backTrace));
-    }
-
-    return result;
+    return response;
 }
 
-// Тимчасова функція перевірки InputFormatter::Restore().
-Value TestRestoreInput(const CallbackInfo& info) {
+// Тест OutputFormatter::Restore().
+// Аргументи:
+// 1. ComputeTask, з якого береться опис кінцевого результату.
+// 2. { elementCount, valueBytes, stringOffsets }.
+
+Value TestRestoreComputeTask(const CallbackInfo& info) {
 
     Env env = info.Env();
 
@@ -517,398 +478,91 @@ Value TestRestoreInput(const CallbackInfo& info) {
     ) {
         TypeError::New(
             env,
-            "Expected a ComputeTask object and a result object."
+            "Expected a ComputeTask object and a ResultData object."
         ).ThrowAsJavaScriptException();
 
         return env.Null();
     }
 
-    // Формуємо однакову структуру відповіді для всіх випадків.
-    auto makeResponse = [&](
-        FormatterStatus status,
-        const string& error,
-        Value output
+    // 1. Отримуємо PreparedResult через InputFormatter.
+
+    PreparedComputeTask preparedTask;
+    string error;
+
+    FormatterStatus status = InputFormatter::Prepare(
+        info[0].As<Object>(),
+        preparedTask,
+        error
+    );
+
+    if (status != FormatterStatus::Success) {
+        return MakeFormatterTestResponse(env, status, error);
+    }
+
+    // 2. Перевіряємо тестові дані результату.
+
+    Object resultObject = info[1].As<Object>();
+
+    if (
+        !resultObject.Has("elementCount") ||
+        !resultObject.Has("valueBytes") ||
+        !resultObject.Has("stringOffsets")
     ) {
-
-        Object response = Object::New(env);
-
-        response.Set(
-            "status",
-            Number::New(env, static_cast<int>(status))
-        );
-        response.Set(
-            "error",
-            error.empty() ? env.Null() : String::New(env, error)
-        );
-        response.Set("output", output);
-
-        return response;
-    };
-
-    try {
-
-        // 1. Готуємо початкові дані.
-
-        PreparedData prepared;
-        string error;
-
-        FormatterStatus status = InputFormatter::Prepare(
-            info[0].As<Object>(),
-            prepared,
-            error
-        );
-
-        if (status != FormatterStatus::Success) {
-            return makeResponse(status, error, env.Null());
-        }
-
-        // 2. Перевіряємо опис результату.
-
-        Object resultObject = info[1].As<Object>();
-
-        if (
-            !resultObject.Has("structure") ||
-            !resultObject.Get("structure").IsString()
-        ) {
-            return makeResponse(
-                FormatterStatus::InvalidStructure,
-                "Missing or invalid result structure.",
-                env.Null()
-            );
-        }
-
-        if (
-            !resultObject.Has("valueType") ||
-            !resultObject.Get("valueType").IsString()
-        ) {
-            return makeResponse(
-                FormatterStatus::InvalidDetails,
-                "Missing or invalid result valueType.",
-                env.Null()
-            );
-        }
-
-        if (
-            !resultObject.Has("values") ||
-            !resultObject.Get("values").IsArray()
-        ) {
-            return makeResponse(
-                FormatterStatus::InvalidInput,
-                "Result values must be an array.",
-                env.Null()
-            );
-        }
-
-        // 3. Формуємо ResultData.
-
-        ResultData result;
-
-        const string structureName =
-            resultObject.Get("structure").As<String>().Utf8Value();
-
-        if (structureName == "val") {
-            result.structure = DataStructure::Val;
-        }
-        else if (structureName == "array") {
-            result.structure = DataStructure::Array;
-        }
-        else if (structureName == "tree") {
-            result.structure = DataStructure::Tree;
-        }
-        else {
-            return makeResponse(
-                FormatterStatus::InvalidStructure,
-                "Unsupported result structure: " + structureName,
-                env.Null()
-            );
-        }
-
-        const string typeName = resultObject.Get("valueType").As<String>().Utf8Value();
-
-        if (typeName == "int32") {
-            result.valueType = GpuValueType::Int32;
-        }
-        else if (typeName == "int64") {
-            result.valueType = GpuValueType::Int64;
-        }
-        else if (typeName == "float32") {
-            result.valueType = GpuValueType::Float32;
-        }
-        else if (typeName == "boolean") {
-            result.valueType = GpuValueType::Boolean;
-        }
-        else if (typeName == "string") {
-            result.valueType = GpuValueType::String;
-        }
-        else if (typeName == "float64") {
-            return makeResponse(
-                FormatterStatus::NotImplemented,
-                "Float64 is not supported.",
-                env.Null()
-            );
-        }
-        else {
-            return makeResponse(
-                FormatterStatus::UnsupportedNodeType,
-                "Unsupported result value type: " + typeName,
-                env.Null()
-            );
-        }
-
-        Array values = resultObject.Get("values").As<Array>();
-
-        const size_t count = values.Length();
-
-        result.elementCount = count;
-
-        // 4. Кодуємо значення відповідно до оголошеного типу.
-
-        switch (result.valueType) {
-            case GpuValueType::Int32: {
-
-                if (count > numeric_limits<size_t>::max() / sizeof(int32_t)) {
-                    return makeResponse(
-                        FormatterStatus::InvalidInput,
-                        "Result is too large.",
-                        env.Null()
-                    );
-                }
-
-                result.valueBytes.resize(count * sizeof(int32_t));
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    Value item = values.Get(static_cast<uint32_t>(i));
-
-                    if (!item.IsNumber()) {
-                        return makeResponse(
-                            FormatterStatus::InvalidValue,
-                            "Expected Int32 value at index " + to_string(i) + ".",
-                            env.Null()
-                        );
-                    }
-
-                    const double number = item.As<Number>().DoubleValue();
-
-                    if (
-                        !isfinite(number) ||
-                        trunc(number) != number ||
-                        number < numeric_limits<int32_t>::min() ||
-                        number > numeric_limits<int32_t>::max()
-                    ) {
-                        return makeResponse(
-                            FormatterStatus::InvalidValue,
-                            "Invalid Int32 value at index " + to_string(i) + ".",
-                            env.Null()
-                        );
-                    }
-
-                    const int32_t value = static_cast<int32_t>(number);
-
-                    memcpy(
-                        result.valueBytes.data() + i * sizeof(int32_t),
-                        &value,
-                        sizeof(int32_t)
-                    );
-                }
-
-                break;
-            }
-            case GpuValueType::Int64: {
-
-                if (count > numeric_limits<size_t>::max() / sizeof(int64_t)) {
-                    return makeResponse(
-                        FormatterStatus::InvalidInput,
-                        "Result is too large.",
-                        env.Null()
-                    );
-                }
-
-                result.valueBytes.resize(count * sizeof(int64_t));
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    Value item = values.Get(static_cast<uint32_t>(i));
-
-                    if (!item.IsBigInt()) {
-                        return makeResponse(
-                            FormatterStatus::InvalidValue,
-                            "Expected Int64 value at index " + to_string(i) + ".",
-                            env.Null()
-                        );
-                    }
-
-                    bool lossless = false;
-
-                    const int64_t value =
-                        item.As<BigInt>().Int64Value(&lossless);
-
-                    if (!lossless) {
-                        return makeResponse(
-                            FormatterStatus::InvalidValue,
-                            "Invalid Int64 value at index " + to_string(i) + ".",
-                            env.Null()
-                        );
-                    }
-
-                    memcpy(
-                        result.valueBytes.data() + i * sizeof(int64_t),
-                        &value,
-                        sizeof(int64_t)
-                    );
-                }
-
-                break;
-            }
-            case GpuValueType::Float32: {
-
-                if (count > numeric_limits<size_t>::max() / sizeof(float)) {
-                    return makeResponse(
-                        FormatterStatus::InvalidInput,
-                        "Result is too large.",
-                        env.Null()
-                    );
-                }
-
-                result.valueBytes.resize(count * sizeof(float));
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    Value item = values.Get(static_cast<uint32_t>(i));
-
-                    if (!item.IsNumber()) {
-                        return makeResponse(
-                            FormatterStatus::InvalidValue,
-                            "Expected Float32 value at index " + to_string(i) + ".",
-                            env.Null()
-                        );
-                    }
-
-                    const double number = item.As<Number>().DoubleValue();
-
-                    if (
-                        !isfinite(number) ||
-                        number < -numeric_limits<float>::max() ||
-                        number > numeric_limits<float>::max()
-                    ) {
-                        return makeResponse(
-                            FormatterStatus::InvalidValue,
-                            "Invalid Float32 value at index " + to_string(i) + ".",
-                            env.Null()
-                        );
-                    }
-
-                    const float value = static_cast<float>(number);
-
-                    memcpy(
-                        result.valueBytes.data() + i * sizeof(float),
-                        &value,
-                        sizeof(float)
-                    );
-                }
-
-                break;
-            }
-            case GpuValueType::Boolean: {
-
-                result.valueBytes.reserve(count);
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    Value item = values.Get(static_cast<uint32_t>(i));
-
-                    if (!item.IsBoolean()) {
-                        return makeResponse(
-                            FormatterStatus::InvalidValue,
-                            "Expected Boolean value at index " + to_string(i) + ".",
-                            env.Null()
-                        );
-                    }
-
-                    result.valueBytes.push_back(
-                        item.As<Boolean>().Value() ? 1 : 0
-                    );
-                }
-
-                break;
-            }
-            case GpuValueType::String: {
-
-                result.stringOffsets.reserve(count + 1);
-                result.stringOffsets.push_back(0);
-
-                for (size_t i = 0; i < count; ++i) {
-
-                    Value item = values.Get(static_cast<uint32_t>(i));
-
-                    if (!item.IsString()) {
-                        return makeResponse(
-                            FormatterStatus::InvalidValue,
-                            "Expected String value at index " + to_string(i) + ".",
-                            env.Null()
-                        );
-                    }
-
-                    const string value = item.As<String>().Utf8Value();
-
-                    if (!value.empty()) {
-
-                        const auto* bytes =
-                            reinterpret_cast<const uint8_t*>(value.data());
-
-                        result.valueBytes.insert(
-                            result.valueBytes.end(),
-                            bytes,
-                            bytes + value.size()
-                        );
-                    }
-
-                    result.stringOffsets.push_back(
-                        result.valueBytes.size()
-                    );
-                }
-
-                break;
-            }
-            default: {
-                return makeResponse(
-                    FormatterStatus::NotImplemented,
-                    "Unsupported result value type.",
-                    env.Null()
-                );
-            }
-        }
-
-        // 5. Відновлюємо JavaScript-структуру.
-
-        Value restored = env.Null();
-
-        status = OutputFormatter::Restore(
+        return MakeFormatterTestResponse(
             env,
-            prepared,
-            result,
-            restored,
-            error
-        );
-
-        if (status != FormatterStatus::Success) {
-            return makeResponse(status, error, env.Null());
-        }
-
-        return makeResponse(
-            FormatterStatus::Success,
-            "",
-            restored
+            FormatterStatus::InvalidResult,
+            "ResultData must contain elementCount, valueBytes and stringOffsets."
         );
     }
-    catch (const exception& e) {
 
-        return makeResponse(
-            FormatterStatus::InternalError,
-            e.what(),
-            env.Null()
+    ResultData result;
+
+    result.valueType = preparedTask.result.valueType;
+
+    if (
+        !ReadTestSize(
+            resultObject.Get("elementCount"),
+            result.elementCount
+        ) ||
+        !ReadTestBytes(
+            resultObject.Get("valueBytes"),
+            result.valueBytes
+        ) ||
+        !ReadTestOffsets(
+            resultObject.Get("stringOffsets"),
+            result.stringOffsets
+        )
+    ) {
+        return MakeFormatterTestResponse(
+            env,
+            FormatterStatus::InvalidResult,
+            "Invalid test ResultData fields."
         );
     }
+
+    // 3. Відновлюємо JS-значення.
+
+    Value output = env.Undefined();
+
+    status = OutputFormatter::Restore(
+        env,
+        preparedTask.result,
+        result,
+        output,
+        error
+    );
+
+    Object response = MakeFormatterTestResponse(
+        env,
+        status,
+        error
+    );
+
+    if (status == FormatterStatus::Success) {
+        response.Set("output", output);
+    }
+
+    return response;
 }
 
 // One-time init. OpenCL
@@ -998,122 +652,6 @@ Value InitializeOpenCL(const CallbackInfo& info) {
     );
 }
 
-// Add arrays
-Value AddArraysOpenCL(const CallbackInfo& info) {
-
-    Env env = info.Env();
-
-    if (
-        info.Length() != 3 ||
-        !info[0].IsTypedArray() ||
-        !info[1].IsTypedArray() ||
-        !info[2].IsFunction()
-    ) {
-        TypeError::New(
-            env,
-            "Expected Int32Array, Int32Array and callback."
-        ).ThrowAsJavaScriptException();
-        return env.Null();
-    }
-
-    // Both must be Int32Array
-    if (
-        info[0].As<TypedArray>().TypedArrayType() != napi_int32_array ||
-        info[1].As<TypedArray>().TypedArrayType() != napi_int32_array
-    ) {
-        TypeError::New(
-            env,
-            "Expected two Int32Array arguments."
-        ).ThrowAsJavaScriptException();
-        return env.Null();
-    }
-
-    Int32Array first = info[0].As<Int32Array>();
-    Int32Array second = info[1].As<Int32Array>();
-
-    if (first.ElementLength() != second.ElementLength()) {
-        ThrowErrorWithCode(
-            env,
-            "Input arrays must have equal lengths.",
-            OpenCLSession::InvalidInput
-        );
-        return env.Null();
-    }
-
-    if (
-        first.ElementLength() >
-        numeric_limits<cl_uint>::max()
-    ) {
-        ThrowErrorWithCode(
-            env,
-            "Input arrays are too large.",
-            OpenCLSession::InputTooLarge
-        );
-        return env.Null();
-    }
-
-    // Get active session link
-    shared_ptr<OpenCLSession> session;
-    {
-        lock_guard<mutex> lock(sessionMutex);
-        session = activeOpenCLSession;
-    }
-
-    if (!session) {
-        ThrowErrorWithCode(
-            env,
-            "OpenCL session is not initialized.",
-            OpenCLSession::SessionNotInitialized
-        );
-        return env.Null();
-    }
-
-    // Input -> Worker buffers
-    vector<int32_t> inputA;
-    vector<int32_t> inputB;
-
-    try {
-        inputA.resize(first.ElementLength());
-        inputB.resize(second.ElementLength());
-
-        if (!inputA.empty()) {
-            copy_n(
-                first.Data(),
-                inputA.size(),
-                inputA.begin()
-            );
-            copy_n(
-                second.Data(),
-                inputB.size(),
-                inputB.begin()
-            );
-        }
-
-    }
-    catch (const exception& exception) {
-
-        ThrowErrorWithCode(
-            env,
-            exception.what(),
-            OpenCLSession::OutputAllocationFailed
-        );
-        return env.Null();
-    }
-
-    Function callback = info[2].As<Function>();
-
-    // Create async task
-    auto* worker = new AddArraysOpenCLWorker(
-        callback,
-        move(session),
-        move(inputA),
-        move(inputB)
-    );
-    worker->Queue();
-
-    return env.Undefined();
-}
-
 // Remove session global link
 Value DisposeOpenCL(const CallbackInfo& info) {
 
@@ -1128,6 +666,91 @@ Value DisposeOpenCL(const CallbackInfo& info) {
 
     return info.Env().Undefined();
 }
+
+// Приймання ComputeTask із JavaScript.
+// Поточний етап: перевірка структури та підтвердження приймання.
+//
+// Виконання інструкцій і передавання підготовлених буферів у OpenCL
+// буде додано після реалізації PreparedComputeTask та PrepareComputeTask().
+// Приймання та підготовка ComputeTask із JavaScript.
+// На цьому етапі OpenCL-обчислення ще не запускаються.
+
+Value ExecuteComputeTask(const CallbackInfo& info) {
+
+    Env env = info.Env();
+
+    auto fail = [&](const string& message) -> Value {
+        TypeError::New(env, message)
+            .ThrowAsJavaScriptException();
+
+        return env.Null();
+    };
+
+    if (
+        info.Length() != 2 ||
+        !info[0].IsObject() ||
+        info[0].IsNull() ||
+        info[0].IsArray() ||
+        !info[1].IsFunction()
+    ) {
+        return fail(
+            "Expected a ComputeTask object and a callback."
+        );
+    }
+
+    // 1. Форматуємо ComputeTask.
+
+    PreparedComputeTask prepared;
+    string error;
+
+    const FormatterStatus status =
+        InputFormatter::Prepare(
+            info[0].As<Object>(),
+            prepared,
+            error
+        );
+
+    if (status != FormatterStatus::Success) {
+
+        return fail(
+            "ComputeTask preparation failed (" +
+            to_string(static_cast<int>(status)) +
+            "): " + error
+        );
+    }
+
+    // 2. Отримуємо активну OpenCL-сесію.
+
+    shared_ptr<OpenCLSession> session;
+
+    {
+        lock_guard<mutex> lock(sessionMutex);
+        session = activeOpenCLSession;
+    }
+
+    if (!session) {
+        return fail("OpenCL is not initialized.");
+    }
+
+    // 3. Передаємо задачу універсальному worker-у.
+
+    Function callback = info[1].As<Function>();
+
+    auto* worker = new ComputeTaskWorker(
+        callback,
+        std::move(session),
+        std::move(prepared)
+    );
+
+    worker->Queue();
+
+    return env.Undefined();
+}
+
+// У Init() замінити реєстрацію addArraysOpenCL:
+// exports.Set("executeComputeTask", Function::New(env, ExecuteComputeTask));
+// Старий AddArraysOpenCL не реєструвати.
+
 
 // Reg. methods
 Object Init(
@@ -1144,23 +767,21 @@ Object Init(
         Function::New(env, InitializeOpenCL)
     );
     exports.Set(
-        "addArraysOpenCL",
-        Function::New(env, AddArraysOpenCL)
-    );
-    exports.Set(
         "disposeOpenCL",
         Function::New(env, DisposeOpenCL)
     );
-
-
     exports.Set(
-        "testPrepareInput",
-        Function::New(env, TestPrepareInput)
+        "executeComputeTask",
+        Function::New(env, ExecuteComputeTask)
     );
 
     exports.Set(
-        "testRestoreInput",
-        Function::New(env, TestRestoreInput)
+        "testPrepareComputeTask",
+        Function::New(env, TestPrepareComputeTask)
+    );
+    exports.Set(
+        "testRestoreComputeTask",
+        Function::New(env, TestRestoreComputeTask)
     );
 
     return exports;
