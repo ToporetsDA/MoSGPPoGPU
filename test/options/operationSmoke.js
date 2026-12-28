@@ -432,6 +432,61 @@ const tests = [
 
         // Результат зберігається у плоскому row-major масиві.
         [1, 1, 1, 0, 0, 0]
+    ],
+    [
+        'activity_ancestor_access',
+        createTask(
+            [
+                {
+                    // project:  [0, 0]
+                    // activity1: [0, -1]
+                    // activity2: [-1, 0]
+                    data: Int32Array.from([
+                        0, 0,
+                        0, -1,
+                        -1, 0
+                    ]),
+                    type: 'array',
+                    valueType: 'int32'
+                },
+                {
+                    // node 0 — project.
+                    // node 1 -> node 0.
+                    // node 2 -> node 0.
+                    data: Int32Array.from([-1, 0, 0]),
+                    type: 'array',
+                    valueType: 'int32'
+                },
+                {
+                    // Обробляємо тільки activity1 та activity2.
+                    data: Int32Array.from([1, 2]),
+                    type: 'array',
+                    valueType: 'int32'
+                },
+                {
+                    data: 3,
+                    type: 'val',
+                    valueType: 'int32'
+                },
+                {
+                    data: 2,
+                    type: 'val',
+                    valueType: 'int32'
+                }
+            ],
+            'activityAncestorAccess',
+            'boolean',
+            [0, 1, 2, 3, 4],
+            {
+                d: 2,
+                rows: 2,
+                columns: 2
+            }
+        ),
+
+        // activity1: user1 доступний, user2 — ні.
+        // activity2: user1 недоступний, user2 — доступний.
+        [1, 0, 0, 1]
     ]
 ]
 

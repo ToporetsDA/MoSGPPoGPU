@@ -15,8 +15,33 @@ const kernelPath = path.resolve(
 
 const kernelSource = fs.readFileSync(kernelPath, 'utf8')
 
+const ACTIVITY_COUNT = 1000
+const USER_COUNT = 100
+
 const TEST_NOW = new Date(2026, 11, 24, 10, 0, 0, 0)
 const TEST_PERIOD_MINUTES = 5
+
+// Розміри тестових наборів.
+const SCENARIOS = [
+    { activityCount: 1, userCount: 1 },
+
+    // Збільшення кількості активностей.
+    { activityCount: 100, userCount: 32 },
+    { activityCount: 250, userCount: 32 },
+    { activityCount: 500, userCount: 32 },
+    { activityCount: 1000, userCount: 32 },
+    { activityCount: 2500, userCount: 32 },
+
+    // Збільшення кількості онлайн-користувачів.
+    { activityCount: 1000, userCount: 100 },
+    { activityCount: 1000, userCount: 250 }
+]
+
+// Кількість прогрівальних запусків кожного режиму.
+const WARMUP_RUNS = 2
+
+// Кількість вимірюваних запусків кожного режиму.
+const MEASUREMENT_RUNS = 10
 
 // Формування локальної календарної дати YYYY-MM-DD.
 const formatLocalDate = date => {
@@ -29,72 +54,117 @@ const formatLocalDate = date => {
 }
 
 // Створення тестових даних.
-const createFixture = () => {
+const createFixture = ({
+    activityCount = 1,
+    userCount = 1
+} = {}) => {
 
-    const user = {
-        _id: 'user-1',
-        login: 'gpu-test-user',
-        currentSettings: {
-            notificationsDelay: []
-        }
+    if (
+        !Number.isSafeInteger(activityCount) ||
+        activityCount < 1
+    ) {
+        throw new RangeError('Invalid activityCount.')
     }
 
-    // Подія починається через дві хвилини після TEST_NOW.
-    //
-    // За стандартної затримки 5 хвилин вона потрапляє
-    // у персональне вікно:
-    //
-    // (delay - period, delay] = (0, 5].
+    if (
+        !Number.isSafeInteger(userCount) ||
+        userCount < 1
+    ) {
+        throw new RangeError('Invalid userCount.')
+    }
 
-    const activity = {
-        _id: 'activity-1',
-        deleted: false,
+    // 1. Створюємо онлайн-користувачів.
 
-        startDate: formatLocalDate(TEST_NOW),
-        endDate: formatLocalDate(TEST_NOW),
-
-        startTime: '10:02',
-
-        isTimed: true,
-        repeat: false,
-
-        userList: [
-            {
-                id: user._id,
-                access: 0
+    const users = Array.from(
+        { length: userCount },
+        (_, index) => ({
+            _id: `user-${index + 1}`,
+            login: `gpu-test-user-${index + 1}`,
+            currentSettings: {
+                notificationsDelay: []
             }
-        ],
+        })
+    )
 
-        activities: []
-    }
+    // Кожен користувач має доступ до проєкту
+    // та всіх його активностей.
+
+    const createUserList = () => users.map(user => ({
+        id: user._id,
+        access: 0
+    }))
+
+    // 2. Створюємо активності.
+
+    const activities = Array.from(
+        { length: activityCount },
+        (_, index) => {
+
+            const weekdayRepeat = index % 2 === 1
+
+            const endDate = weekdayRepeat
+                ? new Date(
+                    TEST_NOW.getFullYear(),
+                    TEST_NOW.getMonth(),
+                    TEST_NOW.getDate() + 14
+                )
+                : TEST_NOW
+
+            return {
+                _id: `activity-${index + 1}`,
+                deleted: false,
+
+                startDate: formatLocalDate(TEST_NOW),
+                endDate: formatLocalDate(endDate),
+
+                startTime: '10:02',
+
+                isTimed: true,
+                repeat: weekdayRepeat,
+
+                ...(weekdayRepeat
+                    ? {
+                        days: [
+                            'Mo', 'Tue', 'Wed', 'Thu',
+                            'Fri', 'Sat', 'Sun'
+                        ]
+                    }
+                    : {}
+                ),
+
+                userList: createUserList(),
+
+                activities: []
+            }
+        }
+    )
+
+    // 3. Створюємо проєкт.
 
     const project = {
         _id: 'project-1',
         deleted: false,
 
-        userList: [
-            {
-                id: user._id,
-                access: 0
-            }
-        ],
+        userList: createUserList(),
 
-        activities: [activity]
+        activities
     }
 
-    const socket = {
-        readyState: 1
-    }
+    // 4. Створюємо WebSocket-клієнтів.
 
-    const clients = new Map([
-        [
-            'session-token-1',
+    const clients = new Map(
+        users.map((user, index) => [
+            `session-token-${index + 1}`,
             {
-                socket,
+                socket: {
+                    readyState: 1
+                },
                 login: user.login
             }
-        ]
-    ])
+        ])
+    )
+
+    // 5. Початковий стан конвеєра.
 
     const state = {
         buffer: new Map(),
@@ -104,20 +174,20 @@ const createFixture = () => {
     }
 
     return {
-        user,
+        users,
         project,
-        socket,
         clients,
         state
     }
 }
 
 // Запуск повного конвеєра сповіщень.
-const runPipeline = async ({ callGPU = null } = {}) => {
+const runPipeline = async ({
+    fixture,
+    callGPU = null
+} = {}) => {
 
     const timings = []
-    
-    const fixture = createFixture()
 
     const result = await handleNotifications({
 
@@ -128,17 +198,19 @@ const runPipeline = async ({ callGPU = null } = {}) => {
         getUsersByLogins: async logins => {
             assert.deepEqual(
                 logins,
-                [fixture.user.login]
+                fixture.users.map(user => user.login)
             )
-            return [fixture.user]
+
+            return fixture.users
         },
 
         // Імітація отримання проєктів із БД.
         getProjectsByUserIds: async userIds => {
             assert.deepEqual(
                 userIds,
-                [fixture.user._id]
+                fixture.users.map(user => user._id)
             )
+
             return [fixture.project]
         },
 
@@ -167,7 +239,7 @@ const runPipeline = async ({ callGPU = null } = {}) => {
 // Результат фактичних GPU-обчислень
 // повертається до Node.js через callback.
 
-const createNativeCallGPU = (executedTasks) => async task => {
+const createNativeCallGPU = results => async task => {
 
     const result = await new Promise((resolve, reject) => {
 
@@ -182,63 +254,187 @@ const createNativeCallGPU = (executedTasks) => async task => {
         })
     })
 
-    executedTasks.push({
-        task,
-        result
-    })
+    results.push(result)
 
     return result
 }
 
-const main = async () => {
+const validatePipelineResult = (
+    run,
+    activityCount,
+    userCount
+) => {
 
-    // ========================================
-    // 1. Повний конвеєр у CPU-режимі
-    // ========================================
-
-    console.log('\n--- CPU notification pipeline ---')
-
-    const cpuStart = performance.now()
-    const cpuRun = await runPipeline()
-    const cpuTotalTime = performance.now() - cpuStart
-
-    const expectedDispatchMatrix = {
-    notificationTypes: ['activityStartsSoon'],
-    objectIds: [['activity-1']],
-    actions: [[1]],
-    recipientUserIds: [[['user-1']]]
-}
+    const matrix = run.result.dispatchMatrix
 
     assert.deepEqual(
-        cpuRun.result.dispatchMatrix,
-        expectedDispatchMatrix
+        matrix.notificationTypes,
+        ['activityStartsSoon']
     )
 
-    // Кількість онлайн-користувачів
+    const objectIds = matrix.objectIds[0]
+    const actions = matrix.actions[0]
+    const recipients = matrix.recipientUserIds[0]
+
+    assert.equal(objectIds.length, activityCount)
+    assert.equal(actions.length, activityCount)
+    assert.equal(recipients.length, activityCount)
+
     assert.equal(
-        cpuRun.result.dispatchContext.onlineUsers.length,
-        1
-    )
-    // Кількість отриманих проєктів
-    // handleNotifications зберігає їхні ID у state
-    assert.equal(
-        cpuRun.state.previousProjectIds.size,
-        1
+        run.result.dispatchContext.onlineUsers.length,
+        userCount
     )
 
-    console.log('CPU notification pipeline passed.')
+    assert.equal(run.state.previousProjectIds.size, 1)
+
+    for (let i = 0; i < activityCount; i++) {
+
+        assert.equal(
+            objectIds[i],
+            `activity-${i + 1}`
+        )
+
+        assert.equal(actions[i], 1)
+
+        assert.equal(recipients[i].length, userCount)
+
+        assert.equal(recipients[i][0], 'user-1')
+
+        assert.equal(
+            recipients[i][userCount - 1],
+            `user-${userCount}`
+        )
+    }
+}
+
+const validateGpuResults = (
+    results,
+    activityCount,
+    userCount
+) => {
+
+    assert.equal(
+        results.length,
+        3,
+        'Unexpected number of GPU ComputeTasks.'
+    )
 
     // ========================================
-    // 2. Ініціалізація C++ / OpenCL
+    // 1. findNextOccurrenceStarts
     // ========================================
 
-    console.log('\n--- GPU notification pipeline ---')
+    const occurrenceResults = results[0]
+
+    assert.deepEqual(
+        Object.keys(occurrenceResults).sort(),
+        ['candidateOrdinals', 'simpleValid']
+    )
+
+    const {
+        simpleValid,
+        candidateOrdinals
+    } = occurrenceResults
+
+    assert.ok(simpleValid instanceof Uint8Array)
+    assert.ok(candidateOrdinals instanceof Float32Array)
+
+    assert.equal(simpleValid.length, activityCount)
+    assert.equal(candidateOrdinals.length, 0)
+
+    assert.ok(
+        Array.from(simpleValid).every(value => value === 1),
+        'Invalid simpleValid values.'
+    )
+
+    // ========================================
+    // 2. Об'єднаний ComputeTask:
+    //    weekday + conditions.
+    // ========================================
+
+    const conditionResults = results[1]
+
+    assert.ok(
+        Object.prototype.hasOwnProperty.call(
+            conditionResults,
+            'conditions'
+        )
+    )
+
+    const conditions = conditionResults.conditions
+
+    assert.ok(
+        conditions instanceof Uint8Array,
+        'conditions must be Uint8Array.'
+    )
+
+    assert.equal(conditions.length, activityCount)
+
+    assert.ok(
+        Array.from(conditions).every(value => value === 1),
+        'Invalid GPU condition values.'
+    )
+
+    // Додаткові результати існують тільки тоді,
+    // коли у вхідному наборі є повторення за днями тижня.
+
+    if (
+        Object.prototype.hasOwnProperty.call(
+            conditionResults,
+            'weekdayMatches'
+        )
+    ) {
+
+        const {
+            weekdayMatches,
+            weekdayConditions
+        } = conditionResults
+
+        assert.ok(weekdayMatches instanceof Uint8Array)
+        assert.ok(weekdayConditions instanceof Uint8Array)
+
+        assert.equal(
+            weekdayMatches.length,
+            weekdayConditions.length
+        )
+
+        assert.equal(
+            weekdayMatches.length % 8,
+            0
+        )
+    }
+
+    // ========================================
+    // 3. Отримувачі сповіщень.
+    // ========================================
+
+    const recipients = results[2]
+
+    assert.equal(
+        recipients.length,
+        activityCount * userCount,
+        'Invalid result length for selectActivityNotificationRecipientsGPU.'
+    )
+
+    assert.ok(
+        Array.from(recipients).every(value => value === 1),
+        'Invalid GPU values for selectActivityNotificationRecipientsGPU.'
+    )
+}
+
+const main = async () => {
+
+    const records = []
+
+    // ========================================
+    // 1. Ініціалізація OpenCL
+    // ========================================
+
+    console.log('\nInitializing OpenCL...')
 
     const initialization = native.initializeOpenCL(
         kernelSource,
         2
     )
-
     assert.equal(
         initialization.status,
         0,
@@ -250,68 +446,271 @@ const main = async () => {
     try {
 
         // ========================================
-        // 3. Повний конвеєр через handleNotifications
+        // 2. Допоміжна функція одного запуску
         // ========================================
 
-        const executedTasks = []
+        const executeRun = async (
+            mode,
+            activityCount,
+            userCount
+        ) => {
 
-        const gpuStart = performance.now()
-        const gpuRun = await runPipeline({
-            callGPU: createNativeCallGPU(executedTasks)
-        })
-        const gpuTotalTime = performance.now() - gpuStart
+            // Fixture створюється поза вимірюванням.
+            const fixture = createFixture({
+                activityCount,
+                userCount
+            })
+
+            const gpuResults = []
+
+            const callGPU = (mode === 'GPU')
+                ? createNativeCallGPU(gpuResults)
+                : null
+
+            const start = performance.now()
+
+            const run = await runPipeline({
+                fixture,
+                callGPU
+            })
+
+            const totalMs = performance.now() - start
+
+            // Перевірки виконуються поза таймером.
+            validatePipelineResult(
+                run,
+                activityCount,
+                userCount
+            )
+
+            if (mode === 'GPU') {
+                validateGpuResults(
+                    gpuResults,
+                    activityCount,
+                    userCount
+                )
+            }
+
+            const getStageTime = stage => {
+
+                const timing = run.timings.find(
+                    item => item.stage === stage
+                )
+
+                assert.ok(
+                    timing,
+                    `Missing timing for stage ${stage}.`
+                )
+
+                return timing.durationMs
+            }
+
+            return {
+                activityCount,
+                userCount,
+                pairCount: activityCount * userCount,
+                mode,
+
+                totalMs,
+
+                conditionCheckerMs: getStageTime('conditionChecker'),
+                recipientSelectionMs: getStageTime('recipientSelection')
+            }
+        }
 
         // ========================================
-        // 4. Перевірка фактичних GPU-результатів
+        // 3. Експерименти
         // ========================================
 
-        assert.equal(executedTasks.length, 4)
-        assert.deepEqual(
-            executedTasks.map(item => item.result),
-            [
-                [1],
-                [1],
-                [1, 1],
-                [1]
-            ]
-        )
+        for (const scenario of SCENARIOS) {
 
-        console.log('All four ComputeTasks executed on GPU.')
+            const {
+                activityCount,
+                userCount
+            } = scenario
 
-        // ========================================
-        // 5. Перевірка результату конвеєра
-        // ========================================
+            const pairCount = activityCount * userCount
 
-        assert.deepEqual(
-            gpuRun.result.dispatchMatrix,
-            expectedDispatchMatrix
-        )
+            console.log('\n========================================')
+            console.log(`Activities: ${activityCount}, Users: ${userCount}, Pairs: ${pairCount}`)
+            console.log('========================================')
 
-        console.log('GPU notification pipeline passed.')
-        console.log('ComputeTasks executed:', executedTasks.length)
-        console.log('Dispatch matrix validated.')
+            // ------------------------------------
+            // Прогрів
+            // ------------------------------------
 
-        console.log(`Total pipeline CPU: ${cpuTotalTime.toFixed(3)} ms`)
-        console.table(cpuRun.timings)
-        console.log(`Total pipeline GPU: ${gpuTotalTime.toFixed(3)} ms`)
-        console.table(gpuRun.timings)
+            for (let i = 0; i < WARMUP_RUNS; i++) {
+
+                const order = (i % 2 === 0)
+                    ? ['CPU', 'GPU']
+                    : ['GPU', 'CPU']
+
+                for (const mode of order) {
+                    await executeRun(
+                        mode,
+                        activityCount,
+                        userCount
+                    )
+                }
+            }
+
+            console.log('Warm-up completed.')
+
+            // ------------------------------------
+            // Вимірювання
+            // ------------------------------------
+
+            for (
+                let repetition = 1;
+                repetition <= MEASUREMENT_RUNS;
+                repetition++
+            ) {
+
+                // Чергуємо порядок запусків.
+                const order = (repetition % 2 === 1)
+                    ? ['CPU', 'GPU']
+                    : ['GPU', 'CPU']
+
+                for (const mode of order) {
+
+                    const result = await executeRun(
+                        mode,
+                        activityCount,
+                        userCount
+                    )
+
+                    records.push({
+                        ...result,
+                        repetition
+                    })
+                }
+            }
+
+            console.log(`Completed ${MEASUREMENT_RUNS} measurements per mode.`)
+        }
 
     }
     finally {
+
+        // ========================================
+        // 4. Звільнення OpenCL
+        // ========================================
+
         native.disposeOpenCL()
-        console.log('OpenCL session disposed.')
+
+        console.log('\nOpenCL session disposed.')
     }
 
-    console.log('\nNotification pipeline integration tests passed.')
-}
+    // ========================================
+    // 5. Обчислення медіан
+    // ========================================
 
+    const median = values => {
+        const sorted = [...values].sort((a, b) => a - b)
+        const middle = Math.floor(sorted.length / 2)
+        if (sorted.length % 2 === 0) {
+            return (sorted[middle - 1] + sorted[middle]) / 2
+        }
+        return sorted[middle]
+    }
 
-main().catch(error => {
+    const summary = []
 
-    console.error(
-        'Notification pipeline test failed:',
-        error
+    for (const scenario of SCENARIOS) {
+
+        const {
+            activityCount,
+            userCount
+        } = scenario
+
+        const scenarioRecords = records.filter(
+            item =>
+                item.activityCount === activityCount &&
+                item.userCount === userCount
+        )
+
+        const cpu = scenarioRecords.filter(
+            item => item.mode === 'CPU'
+        )
+
+        const gpu = scenarioRecords.filter(
+            item => item.mode === 'GPU'
+        )
+
+        const cpuTotal = median(cpu.map(item => item.totalMs))
+        const gpuTotal = median(gpu.map(item => item.totalMs))
+
+        const cpuChecker = median(cpu.map(item => item.conditionCheckerMs))
+        const gpuChecker = median(gpu.map(item => item.conditionCheckerMs))
+
+        const cpuRecipients = median(cpu.map(item => item.recipientSelectionMs))
+        const gpuRecipients = median(gpu.map(item => item.recipientSelectionMs))
+
+        summary.push({
+            activities: activityCount,
+            users: userCount,
+            pairs: activityCount * userCount,
+
+            cpuTotalMs: Number(cpuTotal.toFixed(3)),
+            gpuTotalMs: Number(gpuTotal.toFixed(3)),
+            cpuGpuTotalRatio: Number((cpuTotal / gpuTotal).toFixed(3)),
+
+            cpuCheckerMs: Number(cpuChecker.toFixed(3)),
+            gpuCheckerMs: Number(gpuChecker.toFixed(3)),
+            cpuGpuCheckerRatio: Number((cpuChecker / gpuChecker).toFixed(3)),
+
+            cpuRecipientsMs: Number(cpuRecipients.toFixed(3)),
+            gpuRecipientsMs: Number(gpuRecipients.toFixed(3)),
+            cpuGpuRecipientsRatio: Number((cpuRecipients / gpuRecipients).toFixed(3))
+        })
+    }
+
+    console.log('\n========================================')
+    console.log('BENCHMARK SUMMARY (MEDIAN)')
+    console.log('========================================')
+
+    console.table(summary)
+
+    // ========================================
+    // 6. Збереження всіх вимірювань у CSV
+    // ========================================
+
+    const summaryColumns = [
+        'activities',
+        'users',
+        'pairs',
+        'cpuTotalMs',
+        'gpuTotalMs',
+        'cpuCheckerMs',
+        'gpuCheckerMs',
+        'cpuRecipientsMs',
+        'gpuRecipientsMs',
+        'cpuGpuTotalRatio',
+        'cpuGpuCheckerRatio',
+        'cpuGpuRecipientsRatio'
+    ]
+
+    const summaryCsv = [
+        summaryColumns.join(','),
+        ...summary.map(row =>
+            summaryColumns.map(column => row[column]).join(',')
+        )
+    ].join('\r\n')
+
+    const summaryPath = path.resolve(
+        __dirname,
+        'notifications-benchmark-summary.csv'
     )
 
+    fs.writeFileSync(summaryPath, summaryCsv + '\r\n', 'utf8')
+
+    console.log('Summary CSV:', summaryPath)
+}
+
+main().catch(error => {
+    console.error(
+        'Notification benchmark failed:',
+        error
+    )
     process.exitCode = 1
 })

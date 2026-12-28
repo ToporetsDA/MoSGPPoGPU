@@ -302,115 +302,16 @@ const selectActivityNotificationRecipientsGPU = async ({
         node => node.parentIndex
     )
 
-    // 5. GPU: визначення власного доступу та
-    // перетин доступів усього ланцюга предків.
+    // 5. Формуємо масиви для всіх пар
+    // "активність - онлайн-користувач".
     //
-    // (1) less: ownAccessValues < 0
-    //
-    // (2) invert: !(1) = ownAccess
-    //
-    // (3) ancestorAccess: ownAccess поточного вузла  AND  ownAccess кожного його предка.
-    //
-    // ancestorAccess отримує:
-    // - власну маску доступу всіх вузлів;
-    // - parentIndices;
-    // - кількість вузлів;
-    // - кількість користувачів.
-    //
-    // Один work-item обробляє одну пару
-    // "вузол - користувач" і проходить її parentIndices
-    // до кореня.
-
-    const accessInputsGPU = [
-        {
-            data: ownAccessValues,
-            type: "array",
-            valueType: "int32"
-        },
-        {
-            data: parentIndices,
-            type: "array",
-            valueType: "int32"
-        },
-        {
-            data: 0,
-            type: "val",
-            valueType: "int32"
-        },
-        {
-            data: nodeCount,
-            type: "val",
-            valueType: "int32"
-        },
-        {
-            data: userCount,
-            type: "val",
-            valueType: "int32"
-        }
-    ]
-
-    const accessInstructionsGPU = [
-        {
-            // (1) less: access < 0
-            operation: "less",
-            input: [[0,0], [0,2]],
-            outputType: "array",
-            outputValueType: "boolean"
-        },
-        {
-            // (2) invert: access >= 0
-            operation: "invert",
-            input: [[1,-1]],
-            outputType: "array",
-            outputValueType: "boolean"
-        },
-        {
-            // (3) ancestorAccess:
-            // перетин власного доступу з усіма предками.
-            operation: "ancestorAccess",
-            input: [
-                [1,-1],
-                [0,1],
-                [0,3],
-                [0,4]
-            ],
-            outputType: "array",
-            outputValueType: "boolean"
-        }
-    ]
-
-    const accessResultGPU = {
-        index: 2,
-        type: "array",
-        valueType: "boolean",
-        details: {
-            d: 2,
-            rows: nodeCount,
-            columns: userCount
-        }
-    }
-
-    const effectiveAccessMatrix = await callGPU({
-        inputs: accessInputsGPU,
-        instructions: accessInstructionsGPU,
-        result: accessResultGPU
-    })
-
-    // 6. Формуємо масиви для всіх пар
-    // "активність - онлайн-користувач"
-    //
-    // Всі масиви мають однакову довжину: objectCount * userCount
-    //
-    // Порядок:
-    // activity 0: user 0, user 1, ... user U-1
-    // activity 1: user 0, user 1, ... user U-1
-    // ...
+    // Усі масиви мають однакову довжину: objectCount * userCount.
 
     const pairCount = objectCount * userCount
+
     const pairEventTimes = new BigInt64Array(pairCount)
     const pairDelays = new Float32Array(pairCount)
     const pairConditions = new Uint8Array(pairCount)
-    const pairAccess = new Uint8Array(pairCount)
 
     for (let i = 0; i < objectCount; i++) {
 
@@ -423,10 +324,7 @@ const selectActivityNotificationRecipientsGPU = async ({
         }
 
         const eventTimeInt64 = BigInt(eventTime)
-
         const condition = conditions[i]
-
-        const nodeIndex = activityNodeIndices[i]
 
         for (let u = 0; u < userCount; u++) {
 
@@ -435,41 +333,55 @@ const selectActivityNotificationRecipientsGPU = async ({
             pairEventTimes[pairIndex] = eventTimeInt64
             pairDelays[pairIndex] = userDelays[u]
             pairConditions[pairIndex] = condition
-            pairAccess[pairIndex] =
-                effectiveAccessMatrix[
-                    nodeIndex * userCount + u
-                ]
         }
     }
 
-    // 7. GPU: персональні часові обмеження та
-    // остаточна перевірка доступу.
+    // 6. Один ComputeTask для повного відбору отримувачів.
     //
-    // (1) subtract: eventTimes - nowTime = diff
+    // Вхідні дані:
     //
-    // (2) divide: diff / MINUTE_MS = diffMinutes
+    // [0] ownAccessValues     : Int32 [nodeCount * userCount]
+    // [1] parentIndices       : Int32 [nodeCount]
+    // [2] activityNodeIndices : Int32 [objectCount]
+    // [3] nodeCount           : Int32
+    // [4] userCount           : Int32
+    // [5] pairEventTimes      : Int64 [pairCount]
+    // [6] nowTime             : Int64
+    // [7] MINUTE_MS           : Float32
+    // [8] pairDelays          : Float32 [pairCount]
+    // [9] period              : Float32
+    // [10] pairConditions     : Boolean [pairCount]
+    // [11] zero                : Float32
     //
-    // (3) less: diffMinutes < 0
-    //
-    // (4) invert: diffMinutes >= 0
-    //
-    // (5) subtract: userDelays - period = lowerBounds
-    //
-    // (6) bigger: diffMinutes > lowerBounds
-    //
-    // (7) bigger: diffMinutes > userDelays
-    //
-    // (8) invert: diffMinutes <= userDelays
-    //
-    // (9) and: (6) && (8) = personalTimeConditions
-    //
-    // (10) and: (4) && (9)
-    //
-    // (11) and: (10) && conditions
-    //
-    // (12) and: (11) && effectiveAccess = recipientMatrix
+    // Проміжні результати всіх інструкцій залишаються
+    // у буферах OpenCL.
 
     const inputsGPU = [
+        {
+            data: ownAccessValues,
+            type: "array",
+            valueType: "int32"
+        },
+        {
+            data: parentIndices,
+            type: "array",
+            valueType: "int32"
+        },
+        {
+            data: activityNodeIndices,
+            type: "array",
+            valueType: "int32"
+        },
+        {
+            data: nodeCount,
+            type: "val",
+            valueType: "int32"
+        },
+        {
+            data: userCount,
+            type: "val",
+            valueType: "int32"
+        },
         {
             data: pairEventTimes,
             type: "array",
@@ -501,12 +413,6 @@ const selectActivityNotificationRecipientsGPU = async ({
             valueType: "boolean"
         },
         {
-            data: pairAccess,
-            type: "array",
-            valueType: "boolean"
-        },
-        {
-            // Нуль для перевірки diffMinutes < 0.
             data: Math.fround(0),
             type: "val",
             valueType: "float32"
@@ -514,94 +420,111 @@ const selectActivityNotificationRecipientsGPU = async ({
     ]
 
     const instructionsGPU = [
+        // (0) activityAncestorAccess:
+        // Обчислюємо успадкований доступ безпосередньо
+        // для кожної пари "активність - користувач".
         {
-            // (1) subtract: eventTime - nowTime -> Int64.
+            operation: "activityAncestorAccess",
+            input: [
+                [0, 0],
+                [0, 1],
+                [0, 2],
+                [0, 3],
+                [0, 4]
+            ],
+            outputType: "array",
+            outputValueType: "boolean"
+        },
+        // (1) subtract: eventTimes - nowTime.
+        {
             operation: "subtract",
-            input: [[0,0], [0,1]],
+            input: [[0, 5], [0, 6]],
             outputType: "array",
             outputValueType: "int64"
         },
+        // (2) divide: diff / MINUTE_MS.
         {
-            // (2) divide: diff / MINUTE_MS -> Float32 minutes.
             operation: "divide",
-            input: [[1,-1], [0,2]],
+            input: [[1, -1], [0, 7]],
             outputType: "array",
             outputValueType: "float32"
         },
+        // (3) less: diffMinutes < 0.
         {
-            // (3) less: diffMinutes < 0.
             operation: "less",
-            input: [[1,-1], [0,7]],
+            input: [[1, -1], [0, 11]],
             outputType: "array",
             outputValueType: "boolean"
         },
+        // (4) invert: diffMinutes >= 0.
         {
-            // (4) invert: diffMinutes >= 0
             operation: "invert",
-            input: [[1,-1]],
+            input: [[1, -1]],
             outputType: "array",
             outputValueType: "boolean"
         },
+        // (5) subtract: userDelay - period.
         {
-            // (5) subtract: userDelay - period.
             operation: "subtract",
-            input: [[0,3], [0,4]],
+            input: [[0, 8], [0, 9]],
             outputType: "array",
             outputValueType: "float32"
         },
+        // (6) bigger: diffMinutes > lowerBound.
         {
-            // (6) bigger: diffMinutes > lowerBound
             operation: "bigger",
-            input: [[1,-4], [1,-1]],
+            input: [[1, -4], [1, -1]],
             outputType: "array",
             outputValueType: "boolean"
         },
+        // (7) bigger: diffMinutes > userDelay.
         {
-            // (7) bigger: diffMinutes > userDelay
             operation: "bigger",
-            input: [[1,-5], [0,3]],
+            input: [[1, -5], [0, 8]],
             outputType: "array",
             outputValueType: "boolean"
         },
+        // (8) invert: diffMinutes <= userDelay.
         {
-            // (8) invert: diffMinutes <= userDelay
             operation: "invert",
-            input: [[1,-1]],
+            input: [[1, -1]],
             outputType: "array",
             outputValueType: "boolean"
         },
+        // (9) and: обидві межі персонального інтервалу.
         {
-            // (9) and: обидві межі персонального інтервалу
             operation: "and",
-            input: [[1,-3], [1,-1]],
+            input: [[1, -3], [1, -1]],
             outputType: "array",
             outputValueType: "boolean"
         },
+        // (10) and: час до події не від'ємний.
         {
-            // (10) and: час до події не від'ємний
             operation: "and",
-            input: [[1,3], [1,-1]],
+            input: [[1, -6], [1, -1]],
             outputType: "array",
             outputValueType: "boolean"
         },
+        // (11) and: виконується загальна умова події.
         {
-            // (11) and: виконується загальна умова події
             operation: "and",
-            input: [[1,-1], [0,5]],
+            input: [[1, -1], [0, 10]],
             outputType: "array",
             outputValueType: "boolean"
         },
+        // (12) and: користувач має доступ.
+        // Поєднуємо результат інструкції 0
+        // з результатом інструкції 11.
         {
-            // (12) and: користувач має доступ
             operation: "and",
-            input: [[1,-1], [0,6]],
+            input: [[1, -12], [1, -1]],
             outputType: "array",
             outputValueType: "boolean"
         }
     ]
 
     const resultGPU = {
-        index: 11,
+        index: 12,
         type: "array",
         valueType: "boolean",
         details: {
@@ -617,10 +540,12 @@ const selectActivityNotificationRecipientsGPU = async ({
         result: resultGPU
     })
 
-    // 8. Відновлюємо User._id за індексами стовпців.
+    // 7. Основний метод відбору отримувачів.
     //
-    // recipientMatrix має розмірність [objectCount, userCount]
-    // і зберігається у лінійному row-major порядку.
+    // Вхідні eventTimes та conditions відповідають objectIds.
+    // GPU повертає кінцеву матрицю [objectCount, onlineUserCount].
+    //
+    // Після цього JS відновлює User._id за індексами стовпців.
 
     for (let i = 0; i < objectCount; i++) {
 

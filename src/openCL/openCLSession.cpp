@@ -765,12 +765,12 @@ void OpenCLSession::ReleaseSlot(ExecutionSlot* slot) {
 
 OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
     const PreparedComputeTask& task,
-    ResultData& output,
+    vector<ResultData>& results,
     string& error
 ) {
 
     error.clear();
-    output = ResultData{};
+    results.clear();
 
     if (!initialized_) {
         error = "OpenCL session is not initialized.";
@@ -1287,6 +1287,34 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
 
                     break;
                 }
+            
+                case OperationKind::ActivityAncestorAccess: {
+
+                    if (resolvedOperands.size() != 5) {
+                        error = "activityAncestorAccess operation requires five operands.";
+                        return InvalidInstruction;
+                    }
+
+                    const cl_mem ownAccess = getBufferMemory(resolvedOperands[0].bufferIndex);
+                    const cl_mem parentIndices = getBufferMemory(resolvedOperands[1].bufferIndex);
+                    const cl_mem activityNodeIndices = getBufferMemory(resolvedOperands[2].bufferIndex);
+                    const cl_mem nodeCount = getBufferMemory(resolvedOperands[3].bufferIndex);
+                    const cl_mem userCount = getBufferMemory(resolvedOperands[4].bufferIndex);
+
+                    arguments = {
+                        { sizeof(cl_mem), &ownAccess },
+                        { sizeof(cl_mem), &parentIndices },
+                        { sizeof(cl_mem), &activityNodeIndices },
+                        { sizeof(cl_mem), &nodeCount },
+                        { sizeof(cl_mem), &userCount },
+
+                        { sizeof(cl_mem), &outputMemory },
+                        { sizeof(cl_uint), &count }
+                    };
+                    
+                    break;
+                }
+            
             }
 
             // ----------------------------------------
@@ -1332,104 +1360,214 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
         }
 
         // ========================================
-        // 4. Отримання кінцевого результату.
+        // 4. Отримання кінцевих результатів.
         // ========================================
 
-        if (
-            task.result.index < 0 ||
-            static_cast<size_t>(task.result.index) >= instructionValues.size()
-        ) {
-            error = "Final result instruction index is out of range.";
+        // Старий формат не повинен містити додаткових результатів.
+        if (!task.namedResults && !task.additionalResults.empty()) {
+            error = "Legacy ComputeTask cannot contain additional results.";
             return InvalidResult;
         }
 
-        const RuntimeValueInfo& finalValue = instructionValues[static_cast<size_t>(task.result.index)];
-
         if (
-            finalValue.operation.dataType != task.result.type ||
-            finalValue.operation.valueType != task.result.valueType
+            task.additionalResults.size() ==
+            numeric_limits<size_t>::max()
         ) {
-            error = "Final result metadata does not match the requested result.";
-            return InvalidResult;
-        }
-
-        const size_t resultCount = finalValue.operation.elementCount;
-
-        // Перевіряємо розмірність результату.
-        if (task.result.dimension == 1) {
-            if (
-                task.result.type == ComputeDataType::Val &&
-                resultCount != 1
-            ) {
-                error = "Scalar result must contain exactly one element.";
-                return InvalidResult;
-            }
-        }
-        else if (task.result.dimension == 2) {
-
-            if (task.result.type != ComputeDataType::Array) {
-                error = "Two-dimensional result must be an array.";
-                return InvalidResult;
-            }
-            if (
-                task.result.rows != 0 &&
-                task.result.columns > numeric_limits<size_t>::max() / task.result.rows
-            ) {
-                error = "Final result dimensions overflow.";
-                return InvalidResult;
-            }
-            if (
-                task.result.rows * task.result.columns != resultCount
-            ) {
-                error = "Final result dimensions do not match its element count.";
-                return InvalidResult;
-            }
-        }
-        else {
-            error = "Unsupported final result dimension.";
-            return InvalidResult;
-        }
-
-        const size_t resultElementSize = GetGpuElementSize(finalValue.operation.valueType);
-
-        if (resultElementSize == 0) {
-            error = "String output is not supported by the current kernels.";
-            return InvalidInput;
-        }
-        if (
-            resultCount > numeric_limits<size_t>::max() / resultElementSize
-        ) {
-            error = "Final result buffer size overflow.";
+            error = "ComputeTask result count overflow.";
             return InputTooLarge;
         }
 
-        const size_t resultBytes = resultCount * resultElementSize;
+        // Результати накопичуються локально.
+        // У вихідний вектор вони потраплять лише після успішного
+        // зчитування всіх кінцевих буферів.
+        vector<ResultData> collectedResults;
 
-        // Формуємо ResultData для OutputFormatter.
-        output.valueType = finalValue.operation.valueType;
-        output.elementCount = resultCount;
-        output.stringOffsets.clear();
+        collectedResults.reserve(
+            1 + task.additionalResults.size()
+        );
 
-        output.valueBytes.resize(resultBytes);
+        // Чи було успішно завершене хоча б одне блокувальне читання.
+        bool completedRead = false;
 
-        // Порожній результат не потребує читання GPU-буфера.
-        if (resultBytes > 0) {
+        // ----------------------------------------
+        // Допоміжне зчитування одного результату.
+        // ----------------------------------------
 
-            status = ReadBuffer(
-                *slot,
-                finalValue.bufferIndex,
-                resultBytes,
-                output.valueBytes.data(),
-                error
-            );
+        auto readPreparedResult = [&](
+            const PreparedResult& descriptor
+        ) -> StatusCode {
 
-            if (status != Success) {
-                return static_cast<StatusCode>(status);
+            // Перевіряємо індекс інструкції.
+            if (
+                descriptor.index < 0 ||
+                static_cast<size_t>(descriptor.index) >= instructionValues.size()
+            ) {
+                error = "Final result instruction index is out of range.";
+                return InvalidResult;
             }
 
-            // CL_TRUE означає, що фінальне читання завершилося.
+            const RuntimeValueInfo& finalValue =
+                instructionValues[static_cast<size_t>(descriptor.index)];
+
+            // Перевіряємо відповідність типів.
+            if (
+                finalValue.operation.dataType != descriptor.type ||
+                finalValue.operation.valueType != descriptor.valueType
+            ) {
+                error =
+                    "Final result metadata does not match the requested result.";
+
+                return InvalidResult;
+            }
+
+            const size_t resultCount =
+                finalValue.operation.elementCount;
+
+            // ----------------------------------------
+            // Перевіряємо розмірність результату.
+            // ----------------------------------------
+
+            if (descriptor.dimension == 1) {
+
+                if (
+                    descriptor.type == ComputeDataType::Val &&
+                    resultCount != 1
+                ) {
+                    error = "Scalar result must contain exactly one element.";
+                    return InvalidResult;
+                }
+            }
+            else if (descriptor.dimension == 2) {
+
+                if (descriptor.type != ComputeDataType::Array) {
+                    error = "Two-dimensional result must be an array.";
+                    return InvalidResult;
+                }
+
+                if (
+                    descriptor.rows != 0 &&
+                    descriptor.columns >
+                        numeric_limits<size_t>::max() / descriptor.rows
+                ) {
+                    error = "Final result dimensions overflow.";
+                    return InvalidResult;
+                }
+
+                if (
+                    descriptor.rows * descriptor.columns != resultCount
+                ) {
+                    error =
+                        "Final result dimensions do not match its element count.";
+
+                    return InvalidResult;
+                }
+            }
+            else {
+                error = "Unsupported final result dimension.";
+                return InvalidResult;
+            }
+
+            // ----------------------------------------
+            // Визначаємо розмір вихідного буфера.
+            // ----------------------------------------
+
+            const size_t resultElementSize =
+                GetGpuElementSize(finalValue.operation.valueType);
+
+            if (resultElementSize == 0) {
+                error = "String output is not supported by the current kernels.";
+                return InvalidInput;
+            }
+
+            if (
+                resultCount >
+                numeric_limits<size_t>::max() / resultElementSize
+            ) {
+                error = "Final result buffer size overflow.";
+                return InputTooLarge;
+            }
+
+            const size_t resultBytes =
+                resultCount * resultElementSize;
+
+            // ----------------------------------------
+            // Формуємо ResultData.
+            // ----------------------------------------
+
+            ResultData result;
+
+            result.valueType = finalValue.operation.valueType;
+            result.elementCount = resultCount;
+            result.stringOffsets.clear();
+
+            result.valueBytes.resize(resultBytes);
+
+            // ----------------------------------------
+            // Зчитуємо відповідний GPU-буфер.
+            // ----------------------------------------
+
+            // Порожній результат не потребує читання.
+            if (resultBytes > 0) {
+
+                const int readStatus = ReadBuffer(
+                    *slot,
+                    finalValue.bufferIndex,
+                    resultBytes,
+                    result.valueBytes.data(),
+                    error
+                );
+
+                if (readStatus != Success) {
+                    return static_cast<StatusCode>(readStatus);
+                }
+
+                completedRead = true;
+            }
+
+            collectedResults.push_back(move(result));
+
+            return Success;
+        };
+
+        // ========================================
+        // 4.1. Основний результат.
+        // ========================================
+
+        StatusCode resultStatus = readPreparedResult(
+            task.result
+        );
+
+        if (resultStatus != Success) {
+            return resultStatus;
+        }
+
+        // ========================================
+        // 4.2. Додаткові результати.
+        // ========================================
+
+        for (const PreparedResult& descriptor : task.additionalResults) {
+
+            resultStatus = readPreparedResult(descriptor);
+
+            if (resultStatus != Success) {
+                return resultStatus;
+            }
+        }
+
+        // CL_TRUE у ReadBuffer означає, що успішне блокувальне
+        // читання завершилося разом із попередніми командами
+        // тієї самої in-order черги.
+        //
+        // Якщо читань не було (наприклад, усі результати порожні),
+        // pendingCommands залишаємо true. Тоді releaseSlot виконає
+        // clFinish перед поверненням слота до пулу.
+        if (completedRead) {
             pendingCommands = false;
         }
+
+        // Передаємо результати Worker тільки після успішного
+        // отримання всіх кінцевих результатів.
+        results = move(collectedResults);
 
         return Success;
     }

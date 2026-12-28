@@ -264,13 +264,26 @@ const findNextOccurrenceStarts = async (
         )
     }
 
-    // ========================================
-    // 2. Одноразові активності.
+        // ========================================
+    // 2. Одноразові активності та повторення через N днів.
     // ========================================
 
-    if (simpleIndexes.length > 0) {
+    // Результати GPU.
+    // Якщо відповідна група порожня, результат теж буде порожнім.
+    let simpleValid = new Uint8Array(simpleIndexes.length)
+    let candidateOrdinals = new Float32Array(intervalIndexes.length)
+
+    if (
+        simpleIndexes.length > 0 ||
+        intervalIndexes.length > 0
+    ) {
+
+        // ----------------------------------------
+        // 2.1. Формуємо спільний набір входів.
+        // ----------------------------------------
 
         const inputsGPU = [
+            // [0] Початкові timestamps одноразових активностей.
             {
                 data: BigInt64Array.from(
                     simpleStartTimes,
@@ -279,14 +292,40 @@ const findNextOccurrenceStarts = async (
                 type: 'array',
                 valueType: 'int64'
             },
+            // [1] Поточний timestamp.
             {
                 data: toInt64Timestamp(nowTime, 'nowTime'),
                 type: 'val',
                 valueType: 'int64'
+            },
+            // [2] Початкові календарні дні повторюваних активностей.
+            {
+                data: Int32Array.from(intervalStartOrdinals),
+                type: 'array',
+                valueType: 'int32'
+            },
+            // [3] Поточний календарний день.
+            {
+                data: nowOrdinal,
+                type: 'val',
+                valueType: 'int32'
+            },
+            // [4] Інтервал повторення у календарних днях.
+            {
+                data: Int32Array.from(intervalValues),
+                type: 'array',
+                valueType: 'int32'
             }
         ]
 
+        // ----------------------------------------
+        // 2.2. Формуємо обидві послідовності інструкцій.
+        // ----------------------------------------
+
         const instructionsGPU = [
+            // ====================================
+            // Послідовність 1. Одноразові активності.
+            // ====================================
             {
                 // (1) less: startDateTimes < nowTime.
                 operation: 'less',
@@ -300,154 +339,147 @@ const findNextOccurrenceStarts = async (
                 input: [[1, -1]],
                 outputType: 'array',
                 outputValueType: 'boolean'
-            }
-        ]
-
-        const resultGPU = {
-            index: 1,
-            type: 'array',
-            valueType: 'boolean',
-            details: {
-                d: 1
-            }
-        }
-
-        const resultGPUData = await callGPU({
-            inputs: inputsGPU,
-            instructions: instructionsGPU,
-            result: resultGPU
-        })
-
-        // Відновлюємо початковий порядок активностей.
-        // Події, час яких уже минув, залишаються з маркером 0.
-        for (let i = 0; i < simpleIndexes.length; i++) {
-
-            if (resultGPUData[i] !== 0) {
-                eventTimes[simpleIndexes[i]] = BigInt(simpleStartTimes[i])
-            }
-        }
-    }
-
-    // ========================================
-    // 3. Повторення через N календарних днів.
-    // ========================================
-
-    if (intervalIndexes.length > 0) {
-
-        const inputsGPU = [
-            {
-                data: Int32Array.from(intervalStartOrdinals),
-                type: 'array',
-                valueType: 'int32'
             },
+            // ====================================
+            // Послідовність 2. Повторення через N днів.
+            // ====================================
             {
-                data: nowOrdinal,
-                type: 'val',
-                valueType: 'int32'
-            },
-            {
-                data: Int32Array.from(intervalValues),
-                type: 'array',
-                valueType: 'int32'
-            }
-        ]
-
-        const instructionsGPU = [
-            {
-                // (1) max: max(startOrdinal, nowOrdinal) = firstPossibleOrdinal.
+                // (3) max: max(startOrdinal, nowOrdinal)
+                // = firstPossibleOrdinal.
                 operation: 'max',
-                input: [[0, 0], [0, 1]],
+                input: [[0, 2], [0, 3]],
                 outputType: 'array',
                 outputValueType: 'int32'
             },
             {
-                // (2) subtract: firstPossibleOrdinal - startOrdinal.
+                // (4) subtract: firstPossibleOrdinal - startOrdinal.
                 operation: 'subtract',
-                input: [[1, -1], [0, 0]],
+                input: [[1, -1], [0, 2]],
                 outputType: 'array',
                 outputValueType: 'int32'
             },
             {
-                // (3) divide: difference / interval.
+                // (5) divide: difference / interval.
                 // Результат переходить у Float32 для операції ceil.
                 operation: 'divide',
-                input: [[1, -1], [0, 2]],
+                input: [[1, -1], [0, 4]],
                 outputType: 'array',
                 outputValueType: 'float32'
             },
             {
-                // (4) ceil: ceil((3)) = occurrenceNumber.
+                // (6) ceil: ceil((5)) = occurrenceNumber.
                 operation: 'ceil',
                 input: [[1, -1]],
                 outputType: 'array',
                 outputValueType: 'float32'
             },
             {
-                // (5) multiply: occurrenceNumber * interval.
+                // (7) multiply: occurrenceNumber * interval.
                 operation: 'multiply',
-                input: [[1, -1], [0, 2]],
+                input: [[1, -1], [0, 4]],
                 outputType: 'array',
                 outputValueType: 'float32'
             },
             {
-                // (6) add: startOrdinal + (5) = occurrenceOrdinal.
+                // (8) add: startOrdinal + (7) = occurrenceOrdinal.
                 operation: 'add',
-                input: [[0, 0], [1, -1]],
+                input: [[0, 2], [1, -1]],
                 outputType: 'array',
                 outputValueType: 'float32'
             }
         ]
 
-        const resultGPU = {
-            index: 5,
-            type: 'array',
-            valueType: 'float32',
-            details: {
-                d: 1
-            }
-        }
+        // ----------------------------------------
+        // 2.3. Описуємо обидва кінцеві результати.
+        // ----------------------------------------
 
-        const candidateOrdinals = await callGPU({
+        const resultsGPU = [
+            // Результат першої послідовності.
+            {
+                name: 'simpleValid',
+                index: 1,
+                type: 'array',
+                valueType: 'boolean',
+                details: {
+                    d: 1
+                }
+            },
+            // Результат другої послідовності.
+            {
+                name: 'candidateOrdinals',
+                index: 7,
+                type: 'array',
+                valueType: 'float32',
+                details: {
+                    d: 1
+                }
+            }
+        ]
+
+        // ----------------------------------------
+        // 2.4. Один виклик GPU для обох послідовностей.
+        // ----------------------------------------
+
+        const gpuResults = await callGPU({
             inputs: inputsGPU,
             instructions: instructionsGPU,
-            result: resultGPU
+            results: resultsGPU
         })
 
-        // CPU post-processing: календарний день перетворюється на локальний Date.
-        // GPU усередині циклу не викликається.
-        for (let i = 0; i < intervalIndexes.length; i++) {
+        simpleValid = gpuResults.simpleValid
+        candidateOrdinals = gpuResults.candidateOrdinals
+    }
 
-            const originalIndex = intervalIndexes[i]
-            const endOrdinal = intervalEndOrdinals[i]
-            const interval = intervalValues[i]
-            const time = intervalTimes[i]
+    // ========================================
+    // 3. CPU post-processing.
+    // ========================================
 
-            let occurrenceOrdinal = candidateOrdinals[i]
+    // ----------------------------------------
+    // 3.1. Одноразові активності.
+    // ----------------------------------------
+
+    // Відновлюємо початковий порядок активностей.
+    // Події, час яких уже минув, залишаються з маркером 0.
+
+    for (let i = 0; i < simpleIndexes.length; i++) {
+        if (simpleValid[i] !== 0) {
+            eventTimes[simpleIndexes[i]] = BigInt(simpleStartTimes[i])
+        }
+    }
+
+    // ----------------------------------------
+    // 3.2. Повторення через N календарних днів.
+    // ----------------------------------------
+
+    // Календарний день перетворюється на локальний Date.
+    // GPU усередині циклу не викликається.
+
+    for (let i = 0; i < intervalIndexes.length; i++) {
+
+        const originalIndex = intervalIndexes[i]
+        const endOrdinal = intervalEndOrdinals[i]
+        const interval = intervalValues[i]
+        const time = intervalTimes[i]
+
+        let occurrenceOrdinal = candidateOrdinals[i]
+
+        if (occurrenceOrdinal > endOrdinal) {
+            continue
+        }
+
+        let occurrence = createDateTime(occurrenceOrdinal, time)
+        if (occurrence.getTime() < nowTime) {
+            occurrenceOrdinal += interval
             if (occurrenceOrdinal > endOrdinal) {
                 continue
             }
-
-            let occurrence = createDateTime(
+            occurrence = createDateTime(
                 occurrenceOrdinal,
                 time
             )
-
-            if (occurrence.getTime() < nowTime) {
-
-                occurrenceOrdinal += interval
-                if (occurrenceOrdinal > endOrdinal) {
-                    continue
-                }
-
-                occurrence = createDateTime(
-                    occurrenceOrdinal,
-                    time
-                )
-            }
-
-            if (occurrence.getTime() >= nowTime) {
-                eventTimes[originalIndex] = BigInt(occurrence.getTime())
-            }
+        }
+        if (occurrence.getTime() >= nowTime) {
+            eventTimes[originalIndex] = BigInt(occurrence.getTime())
         }
     }
 
@@ -466,6 +498,8 @@ const findNextOccurrenceStarts = async (
 
         // Для кожної активності готується 8 кандидатів:
         // поточний календарний день і наступні сім.
+        
+        // CPU post-processing. Can NOT be moved to GPU
         for (let i = 0; i < weekdayItems.length; i++) {
 
             const item = weekdayItems[i]
@@ -587,14 +621,13 @@ const evaluateActivityStartConditionsGPU = async (
         now,
         maxDelayMinutes
     } = details
-
     if (!Number.isFinite(maxDelayMinutes) || maxDelayMinutes < 0) {
         throw new TypeError('maxDelayMinutes must be a non-negative finite number.')
     }
 
-    const objectIds = objects.map(
-        activity => activity._id
-    )
+    const objectIds = objects.map(activity => activity._id)
+
+    const nowTime = toInt64Timestamp(now.getTime(), 'nowTime')
 
     // 1. Пакетно знаходимо наступні входження.
     const eventTimesBuffer = await findNextOccurrenceStarts(
@@ -602,8 +635,6 @@ const evaluateActivityStartConditionsGPU = async (
         now,
         callGPU
     )
-
-    const nowTime = toInt64Timestamp(now.getTime(), 'nowTime')
 
     // JS BigInt64Array тут лише проміжне CPU-представлення timestamps.
     // До C++ усі timestamps передаються BigInt64Array / BigInt.

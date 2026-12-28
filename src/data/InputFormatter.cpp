@@ -772,31 +772,37 @@ FormatterStatus InputFormatter::Prepare(
 
     try {
 
+        const bool hasSingleResult = task.Has("result");
+        const bool hasMultipleResults = task.Has("results");
         if (
             !task.Has("inputs") ||
             !task.Has("instructions") ||
-            !task.Has("result")
+            hasSingleResult == hasMultipleResults
         ) {
-            error = "ComputeTask must contain inputs, instructions and result.";
+            error =
+                "ComputeTask must contain inputs, instructions and either result or results.";
+
             return FormatterStatus::InvalidTask;
         }
 
         Value inputsValue = task.Get("inputs");
         Value instructionsValue = task.Get("instructions");
-        Value resultValue = task.Get("result");
 
-        if (
-            !inputsValue.IsArray() ||
-            !instructionsValue.IsArray() ||
-            !IsPlainObject(resultValue)
-        ) {
+        if (!inputsValue.IsArray() || !instructionsValue.IsArray()) {
             error = "ComputeTask contains invalid top-level field types.";
             return FormatterStatus::InvalidTask;
+        }
+        if (hasSingleResult && !IsPlainObject(task.Get("result"))) {
+            error = "ComputeTask result must be an object.";
+            return FormatterStatus::InvalidResult;
+        }
+        if (hasMultipleResults && !task.Get("results").IsArray()) {
+            error = "ComputeTask results must be an array.";
+            return FormatterStatus::InvalidResult;
         }
 
         Array inputs = inputsValue.As<Array>();
         Array instructions = instructionsValue.As<Array>();
-        Object result = resultValue.As<Object>();
 
         if (inputs.Length() == 0) {
             error = "ComputeTask inputs must not be empty.";
@@ -865,32 +871,132 @@ FormatterStatus InputFormatter::Prepare(
             }
         }
 
-        // 3. Опис кінцевого результату.
+        // 3. Опис кінцевих результатів.
 
-        FormatterStatus status = PrepareResult(
-            result,
-            output.result,
-            output.instructions.size(),
-            error
-        );
+        auto prepareAndValidateResult = [&](
+            const Object& resultObject,
+            PreparedResult& preparedResult
+        ) -> FormatterStatus {
 
-        if (status != FormatterStatus::Success) {
-            output = PreparedComputeTask{};
-            return status;
+            FormatterStatus status = PrepareResult(
+                resultObject,
+                preparedResult,
+                output.instructions.size(),
+                error
+            );
+            if (status != FormatterStatus::Success) {
+                return status;
+            }
+
+            // Тип результату повинен відповідати виходу
+            // інструкції, на яку посилається його index.
+
+            const PreparedInstruction& resultInstruction = output.instructions[preparedResult.index];
+            if (
+                preparedResult.type != resultInstruction.outputType ||
+                preparedResult.valueType != resultInstruction.outputValueType
+            ) {
+                error = "ComputeTask result type must match the referenced instruction output.";
+                return FormatterStatus::InvalidResult;
+            }
+            return FormatterStatus::Success;
+        };
+
+        // --------------------------------------------------------
+        // Старий формат: result
+        // --------------------------------------------------------
+
+        if (hasSingleResult) {
+
+            PreparedResult& preparedResult = output.result;
+
+            FormatterStatus status = prepareAndValidateResult(
+                task.Get("result").As<Object>(),
+                preparedResult
+            );
+
+            if (status != FormatterStatus::Success) {
+                output = PreparedComputeTask{};
+                return status;
+            }
+            return FormatterStatus::Success;
         }
 
-        // 4. Тип кінцевого результату повинен відповідати
-        // виходу інструкції, на яку вказує result.index.
+        // --------------------------------------------------------
+        // Новий формат: results[]
+        // --------------------------------------------------------
 
-        const PreparedInstruction& resultInstruction = output.instructions[output.result.index];
+        Array results = task.Get("results").As<Array>();
 
-        if (
-            output.result.type != resultInstruction.outputType ||
-            output.result.valueType != resultInstruction.outputValueType
-        ) {
-            error = "ComputeTask result type must match the referenced instruction output.";
+        if (results.Length() == 0) {
+            error = "ComputeTask results must not be empty.";
             output = PreparedComputeTask{};
             return FormatterStatus::InvalidResult;
+        }
+
+        unordered_set<string> resultNames;
+
+        output.additionalResults.reserve(results.Length() - 1);
+        output.namedResults = true;
+
+        for (uint32_t i = 0; i < results.Length(); ++i) {
+
+            Value resultValue = results.Get(i);
+
+            if (!IsPlainObject(resultValue)) {
+                error = "Each ComputeTask result must be an object.";
+                output = PreparedComputeTask{};
+                return FormatterStatus::InvalidResult;
+            }
+
+            Object resultObject = resultValue.As<Object>();
+
+            // Кожен результат нового формату повинен мати назву.
+
+            if (!resultObject.Has("name") || !resultObject.Get("name").IsString()) {
+                error = "Each named result must contain a string name.";
+                output = PreparedComputeTask{};
+                return FormatterStatus::InvalidResult;
+            }
+
+            const string name = resultObject.Get("name").As<String>().Utf8Value();
+
+            if (name.empty() || name == "__proto__" || name == "constructor" || name == "prototype") {
+                error = "Invalid ComputeTask result name.";
+                output = PreparedComputeTask{};
+                return FormatterStatus::InvalidResult;
+            }
+
+            if (!resultNames.insert(name).second) {
+                error = "Duplicate ComputeTask result name: " + name + ".";
+                output = PreparedComputeTask{};
+                return FormatterStatus::InvalidResult;
+            }
+
+            PreparedResult preparedResult;
+
+            FormatterStatus status = prepareAndValidateResult(
+                resultObject,
+                preparedResult
+            );
+
+            if (status != FormatterStatus::Success) {
+                output = PreparedComputeTask{};
+                return status;
+            }
+
+            preparedResult.name = name;
+
+            if (i == 0) {
+                // Перший результат зберігаємо в result
+                // для сумісності з наявною структурою.
+                output.result = move(preparedResult);
+            }
+            else {
+                output.additionalResults.push_back(
+                    move(preparedResult)
+                );
+            }
         }
 
         return FormatterStatus::Success;

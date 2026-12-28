@@ -14,7 +14,8 @@ enum class OperationKind : uint8_t {
     ElementwiseBinary,
     // Спеціалізовані операції.
     HasInt32,
-    AncestorAccess
+    AncestorAccess,
+    ActivityAncestorAccess
 };
 
 // Інформація про вже визначений операнд

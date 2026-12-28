@@ -417,3 +417,90 @@ __kernel void ancestor_access(
 
     output[i] = accessible;
 }
+
+// ============================================================
+// Specialized: activity_ancestor_access
+//
+// Inputs:
+//   ownAccess          Int32 matrix [nodeCount, userCount]
+//   parentIndices      Int32 array [nodeCount]
+//   activityNodeIndices Int32 array [activityCount]
+//   nodeCount          Int32 scalar
+//   userCount          Int32 scalar
+//
+// One work-item processes one (activity, user) pair.
+// It checks own access of the activity and all its ancestors.
+//
+// Output:
+//   Boolean matrix [activityCount, userCount]
+//
+// ownAccess:
+//   0  - access allowed
+//  -1  - access denied
+// ============================================================
+
+__kernel void activity_ancestor_access(
+    __global const int* ownAccess,
+    __global const int* parentIndices,
+    __global const int* activityNodeIndices,
+    __global const int* nodeCountData,
+    __global const int* userCountData,
+    __global uchar* output,
+    const uint count
+) {
+    const size_t i = get_global_id(0);
+
+    if (i >= count) return;
+
+    const int nodeCount = nodeCountData[0];
+    const int userCount = userCountData[0];
+
+    if (nodeCount <= 0 || userCount <= 0) {
+        output[i] = 0;
+        return;
+    }
+
+    const int activityIndex = (int)(i / (size_t)userCount);
+    const int userIndex = (int)(i % (size_t)userCount);
+
+    int currentNode = activityNodeIndices[activityIndex];
+
+    // Індекс активності повинен вказувати на існуючий вузол.
+    if (currentNode < 0 || currentNode >= nodeCount) {
+        output[i] = 0;
+        return;
+    }
+
+    uchar accessible = 1;
+    int depth = 0;
+
+    while (currentNode >= 0) {
+
+        // Захист від некоректного індексу або циклу.
+        if (currentNode >= nodeCount || depth >= nodeCount) {
+            accessible = 0;
+            break;
+        }
+
+        const size_t accessIndex =
+            (size_t)currentNode * (size_t)userCount +
+            (size_t)userIndex;
+
+        if (ownAccess[accessIndex] < 0) {
+            accessible = 0;
+            break;
+        }
+
+        const int parent = parentIndices[currentNode];
+
+        if (parent < -1) {
+            accessible = 0;
+            break;
+        }
+
+        currentNode = parent;
+        ++depth;
+    }
+
+    output[i] = accessible;
+}

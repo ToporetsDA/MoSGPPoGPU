@@ -3,6 +3,7 @@
 #include <napi.h>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "../data/PreparedData.h"
 #include "../openCL/OpenCLSession.h"
@@ -28,7 +29,7 @@ private:
     shared_ptr<OpenCLSession> session_;
 
     PreparedComputeTask task_;
-    ResultData result_;
+    vector<ResultData> results_;
 
     string error_;
 };

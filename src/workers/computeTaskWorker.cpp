@@ -24,7 +24,7 @@ void ComputeTaskWorker::Execute() {
     const OpenCLSession::StatusCode status =
         session_->ExecuteComputeTask(
             task_,
-            result_,
+            results_,
             error_
         );
 
@@ -49,14 +49,13 @@ void ComputeTaskWorker::OnOK() {
     Value output = env.Undefined();
     string restoreError;
 
-    const FormatterStatus status =
-        OutputFormatter::Restore(
-            env,
-            task_.result,
-            result_,
-            output,
-            restoreError
-        );
+    const FormatterStatus status = OutputFormatter::RestoreAll(
+        env,
+        task_,
+        results_,
+        output,
+        restoreError
+    );
 
     if (status != FormatterStatus::Success) {
 

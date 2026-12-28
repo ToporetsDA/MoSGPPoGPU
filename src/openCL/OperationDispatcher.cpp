@@ -157,6 +157,19 @@ const vector<OperationSignature>& GetSignatures() {
                 GpuValueType::Int32
             },
             GpuValueType::Boolean
+        },
+        {
+            "activityAncestorAccess",
+            "activity_ancestor_access",
+            OperationKind::ActivityAncestorAccess,
+            {
+                GpuValueType::Int32,
+                GpuValueType::Int32,
+                GpuValueType::Int32,
+                GpuValueType::Int32,
+                GpuValueType::Int32
+            },
+            GpuValueType::Boolean
         }
     };
 
@@ -353,6 +366,73 @@ bool ResolveAncestorAccessWorkItems(
     return true;
 }
 
+bool ResolveActivityAncestorAccessWorkItems(
+    const PreparedInstruction& instruction,
+    const vector<OperationOperandInfo>& operands,
+    size_t& outputCount,
+    string& error
+) {
+
+    if (instruction.outputType != ComputeDataType::Array) {
+        error = "activityAncestorAccess operation must produce an array.";
+        return false;
+    }
+
+    // [0] ownAccess           : Int32 array [nodeCount * userCount]
+    // [1] parentIndices       : Int32 array [nodeCount]
+    // [2] activityNodeIndices : Int32 array [activityCount]
+    // [3] nodeCount           : Int32 val
+    // [4] userCount           : Int32 val
+
+    if (
+        operands[0].dataType != ComputeDataType::Array ||
+        operands[1].dataType != ComputeDataType::Array ||
+        operands[2].dataType != ComputeDataType::Array ||
+        operands[3].dataType != ComputeDataType::Val ||
+        operands[4].dataType != ComputeDataType::Val
+    ) {
+        error = "Invalid activityAncestorAccess operand structures.";
+        return false;
+    }
+    if (!operands[3].hasInt32ScalarValue || !operands[4].hasInt32ScalarValue) {
+        error = "activityAncestorAccess requires readable Int32 scalar dimensions.";
+        return false;
+    }
+
+    const int32_t nodeCount = operands[3].int32ScalarValue;
+    const int32_t userCount = operands[4].int32ScalarValue;
+    if (nodeCount <= 0 || userCount <= 0) {
+        error = "activityAncestorAccess dimensions must be greater than zero.";
+        return false;
+    }
+
+    const size_t nodes = static_cast<size_t>(nodeCount);
+    const size_t users = static_cast<size_t>(userCount);
+    const size_t activities = operands[2].elementCount;
+
+    if (nodes > numeric_limits<size_t>::max() / users) {
+        error = "activityAncestorAccess matrix size overflow.";
+        return false;
+    }
+    if (activities == 0 || activities > numeric_limits<size_t>::max() / users) {
+        error = "Invalid activityAncestorAccess activity count.";
+        return false;
+    }
+    if (operands[1].elementCount != nodes) {
+        error = "activityAncestorAccess parentIndices length must equal nodeCount.";
+        return false;
+    }
+    if (operands[0].elementCount != nodes * users) {
+        error = "activityAncestorAccess ownAccess length must equal nodeCount * userCount.";
+        return false;
+    }
+
+    // Результат: [activityCount, userCount].
+    outputCount = activities * users;
+
+    return true;
+}
+
 }
 
 // ========================================
@@ -441,7 +521,6 @@ bool OperationDispatcher::Resolve(
 
     switch (selected->kind) {
         case OperationKind::ElementwiseUnary: {
-
             valid = ResolveUnaryWorkItems(
                 instruction,
                 operands,
@@ -451,7 +530,6 @@ bool OperationDispatcher::Resolve(
             break;
         }
         case OperationKind::ElementwiseBinary: {
-
             valid = ResolveBinaryWorkItems(
                 instruction,
                 operands,
@@ -461,7 +539,6 @@ bool OperationDispatcher::Resolve(
             break;
         }
         case OperationKind::HasInt32: {
-
             valid = ResolveHasWorkItems(
                 instruction,
                 operands,
@@ -471,14 +548,21 @@ bool OperationDispatcher::Resolve(
             break;
         }
         case OperationKind::AncestorAccess: {
-
             valid = ResolveAncestorAccessWorkItems(
                 instruction,
                 operands,
                 workItemCount,
                 error
             );
-
+            break;
+        }
+        case OperationKind::ActivityAncestorAccess: {
+            valid = ResolveActivityAncestorAccessWorkItems(
+                instruction,
+                operands,
+                workItemCount,
+                error
+            );
             break;
         }
     }

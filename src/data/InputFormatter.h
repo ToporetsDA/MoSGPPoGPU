@@ -2,6 +2,8 @@
 
 #include "DataFormatter.h"
 
+#include <unordered_set>
+
 class InputFormatter final {
 
 public:

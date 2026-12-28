@@ -87,7 +87,7 @@ public:
 
     StatusCode ExecuteComputeTask(
         const PreparedComputeTask& task,
-        ResultData& output,
+        vector<ResultData>& results,
         string& error
     );
 

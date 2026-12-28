@@ -26,7 +26,6 @@ enum class GpuValueType : uint8_t {
 
 // Підготовлений бінарний буфер.
 struct PreparedBuffer {
-
     GpuValueType valueType = GpuValueType::Int32;
 
     size_t elementCount = 0;
@@ -37,9 +36,7 @@ struct PreparedBuffer {
 
 // Початковий вхід ComputeTask.
 struct PreparedInput {
-
     ComputeDataType type = ComputeDataType::Array;
-
     PreparedBuffer data;
 };
 
@@ -51,9 +48,7 @@ enum class OperandSpace : uint8_t {
 
 // Посилання на початковий вхід або результат інструкції.
 struct PreparedOperand {
-
     OperandSpace space = OperandSpace::Input;
-
     // Для Input — індекс початкового входу.
     // Для InstructionOutput — абсолютний або відносний індекс.
     int32_t index = 0;
@@ -61,23 +56,23 @@ struct PreparedOperand {
 
 // Підготовлена інструкція.
 struct PreparedInstruction {
-
     string operation;
 
     vector<PreparedOperand> inputs;
 
     ComputeDataType outputType = ComputeDataType::Array;
-
     GpuValueType outputValueType = GpuValueType::Int32;
 };
 
-// Опис кінцевого результату.
+// Опис одного кінцевого результату.
 struct PreparedResult {
+    // Назва результату для JavaScript.
+    // Для старого формату result залишається порожньою.
+    string name;
 
     int32_t index = 0;
 
     ComputeDataType type = ComputeDataType::Array;
-
     GpuValueType valueType = GpuValueType::Int32;
 
     uint8_t dimension = 1;
@@ -88,12 +83,21 @@ struct PreparedResult {
 
 // Підготовлене обчислювальне завдання.
 struct PreparedComputeTask {
-
     vector<PreparedInput> inputs;
-
     vector<PreparedInstruction> instructions;
 
+    // Основний результат.
+    //
+    // Для старого API — єдиний результат.
+    // Для нового API — перший результат із results[].
     PreparedResult result;
+
+    // Решта результатів нового API.
+    vector<PreparedResult> additionalResults;
+
+    // true — використано новий формат results[].
+    // false — використано старий формат result.
+    bool namedResults = false;
 };
 
 // Фактично отриманий результат обчислення.
