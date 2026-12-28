@@ -9,6 +9,215 @@ namespace {
 
 // Зчитування одного значення з бінарного буфера.
 
+// Звільнення нативного буфера після збирання JavaScript ArrayBuffer.
+//
+// finalizeHint містить адресу об'єкта vector<uint8_t>,
+// який володіє зовнішньою пам'яттю.
+
+void FinalizeResultBuffer(
+    napi_env,
+    void*,
+    void* finalizeHint
+) {
+
+    delete static_cast<vector<uint8_t>*>(finalizeHint);
+}
+
+
+// Створення TypedArray без копіювання результату.
+//
+// Володіння valueBytes переміщується до зовнішнього ArrayBuffer.
+// Якщо runtime не підтримує external buffers, використовується
+// звичайний ArrayBuffer із копіюванням як fallback.
+
+FormatterStatus CreateTypedArrayFromResult(
+    Env env,
+    ResultData& result,
+    Value& output,
+    string& error
+) {
+
+    output = env.Undefined();
+    error.clear();
+
+    // ----------------------------------------
+    // 1. Визначення типу TypedArray.
+    // ----------------------------------------
+
+    napi_typedarray_type arrayType{};
+    size_t elementSize = 0;
+
+    switch (result.valueType) {
+        case GpuValueType::Int32: {
+            arrayType = napi_int32_array;
+            elementSize = sizeof(int32_t);
+            break;
+        }
+        case GpuValueType::Int64: {
+            arrayType = napi_bigint64_array;
+            elementSize = sizeof(int64_t);
+            break;
+        }
+        case GpuValueType::Float32: {
+            arrayType = napi_float32_array;
+            elementSize = sizeof(float);
+            break;
+        }
+        case GpuValueType::Boolean: {
+            arrayType = napi_uint8_array;
+            elementSize = sizeof(uint8_t);
+            break;
+        }
+        default: {
+            error = "Unsupported TypedArray result type.";
+            return FormatterStatus::UnsupportedValueType;
+        }
+    }
+
+    // ----------------------------------------
+    // 2. Перевірка розміру.
+    // ----------------------------------------
+
+    if (result.elementCount > numeric_limits<size_t>::max() / elementSize) {
+        error = "TypedArray result size overflow.";
+        return FormatterStatus::InvalidResult;
+    }
+
+    const size_t byteLength = result.elementCount * elementSize;
+
+    if (result.valueBytes.size() != byteLength) {
+        error = "TypedArray result byte count is invalid.";
+        return FormatterStatus::InvalidResult;
+    }
+
+    // ----------------------------------------
+    // 3. Створення ArrayBuffer.
+    // ----------------------------------------
+
+    napi_value arrayBuffer = nullptr;
+
+    // Порожній результат не потребує зовнішнього сховища.
+
+    if (byteLength == 0) {
+        const napi_status status =
+            napi_create_arraybuffer(
+                env,
+                0,
+                nullptr,
+                &arrayBuffer
+            );
+
+        if (status != napi_ok) {
+            error =
+                "Failed to create empty ArrayBuffer. N-API status: " +
+                to_string(static_cast<int>(status));
+
+            return FormatterStatus::InternalError;
+        }
+    }
+    else {
+
+        // ----------------------------------------
+        // 3.1. Переміщуємо володіння вектором.
+        // ----------------------------------------
+
+        // Самі байти не копіюються.
+        // Переміщується лише володіння сховищем vector.
+
+        unique_ptr<vector<uint8_t>> ownedBuffer = make_unique<vector<uint8_t>>(
+            move(result.valueBytes)
+        );
+
+        // ----------------------------------------
+        // 3.2. Створюємо зовнішній ArrayBuffer.
+        // ----------------------------------------
+
+        napi_status status =
+            napi_create_external_arraybuffer(
+                env,
+                ownedBuffer->data(),
+                byteLength,
+                FinalizeResultBuffer,
+                ownedBuffer.get(),
+                &arrayBuffer
+            );
+
+        if (status == napi_ok) {
+            // Відтепер пам'яттю володіє JavaScript ArrayBuffer.
+            // Finalizer знищить vector після завершення використання.
+            ownedBuffer.release();
+        }
+        else if (status == napi_no_external_buffers_allowed) {
+
+            // ----------------------------------------
+            // 3.3. Резервний варіант.
+            // ----------------------------------------
+
+            // Деякі runtime не дозволяють зовнішні ArrayBuffer.
+            // У такому випадку використовуємо звичайний буфер.
+
+            void* destination = nullptr;
+
+            status = napi_create_arraybuffer(
+                env,
+                byteLength,
+                &destination,
+                &arrayBuffer
+            );
+
+            if (status != napi_ok || destination == nullptr) {
+                error =
+                    "Failed to create fallback ArrayBuffer. N-API status: " +
+                    to_string(static_cast<int>(status));
+
+                return FormatterStatus::InternalError;
+            }
+
+            memcpy(
+                destination,
+                ownedBuffer->data(),
+                byteLength
+            );
+
+            // ownedBuffer автоматично знищиться після виходу
+            // з цієї області видимості.
+        }
+        else {
+            error =
+                "Failed to create external ArrayBuffer. N-API status: " +
+                to_string(static_cast<int>(status));
+
+            return FormatterStatus::InternalError;
+        }
+    }
+
+    // ----------------------------------------
+    // 4. Створення TypedArray-представлення.
+    // ----------------------------------------
+
+    napi_value typedArray = nullptr;
+
+    const napi_status status = napi_create_typedarray(
+        env,
+        arrayType,
+        result.elementCount,
+        arrayBuffer,
+        0,
+        &typedArray
+    );
+
+    if (status != napi_ok) {
+        error =
+            "Failed to create TypedArray. N-API status: " +
+            to_string(static_cast<int>(status));
+
+        return FormatterStatus::InternalError;
+    }
+
+    output = Value(env, typedArray);
+    return FormatterStatus::Success;
+}
+
 template<typename T>
 T ReadPod(
     const vector<uint8_t>& bytes,
@@ -50,7 +259,8 @@ FormatterStatus RestoreResult(
     const ResultData& result,
     Value& output,
     string& error,
-    const bool useTypedArrays
+    const bool useTypedArrays,
+    ResultData* transferableResult
 ) {
 
     error.clear();
@@ -177,6 +387,25 @@ FormatterStatus RestoreResult(
             }
         };
 
+        // Створення TypedArray із передаванням володіння буфером.
+        auto restoreTypedArray = [&]() -> FormatterStatus {
+
+            if (transferableResult == nullptr) {
+
+                error =
+                    "TypedArray restoration requires transferable result storage.";
+
+                return FormatterStatus::InternalError;
+            }
+
+            return CreateTypedArrayFromResult(
+                env,
+                *transferableResult,
+                typedRestored,
+                error
+            );
+        };
+
         // ========================================
         // 3. Перетворюємо бінарні значення.
         // ========================================
@@ -197,15 +426,13 @@ FormatterStatus RestoreResult(
                 }
 
                 if (typedArray) {
-                    Int32Array array = Int32Array::New(env, count);
-                    if (!result.valueBytes.empty()) {
-                        memcpy(
-                            array.Data(),
-                            result.valueBytes.data(),
-                            result.valueBytes.size()
-                        );
+
+                    const FormatterStatus status = restoreTypedArray();
+
+                    if (status != FormatterStatus::Success) {
+                        output = env.Undefined();
+                        return status;
                     }
-                    typedRestored = array;
                 }
                 else {
                     for (size_t i = 0; i < count; ++i) {
@@ -238,20 +465,12 @@ FormatterStatus RestoreResult(
 
                 if (typedArray) {
 
-                    BigInt64Array array = BigInt64Array::New(
-                        env,
-                        count
-                    );
+                    const FormatterStatus status = restoreTypedArray();
 
-                    if (!result.valueBytes.empty()) {
-                        memcpy(
-                            array.Data(),
-                            result.valueBytes.data(),
-                            result.valueBytes.size()
-                        );
+                    if (status != FormatterStatus::Success) {
+                        output = env.Undefined();
+                        return status;
                     }
-
-                    typedRestored = array;
                 }
                 else {
 
@@ -285,19 +504,13 @@ FormatterStatus RestoreResult(
                     );
                 }
                 if (typedArray) {
-                    Float32Array array = Float32Array::New(
-                        env,
-                        count
-                    );
 
-                    if (!result.valueBytes.empty()) {
-                        memcpy(
-                            array.Data(),
-                            result.valueBytes.data(),
-                            result.valueBytes.size()
-                        );
+                    const FormatterStatus status = restoreTypedArray();
+
+                    if (status != FormatterStatus::Success) {
+                        output = env.Undefined();
+                        return status;
                     }
-                    typedRestored = array;
                 }
                 else {
                     for (size_t i = 0; i < count; ++i) {
@@ -344,20 +557,14 @@ FormatterStatus RestoreResult(
                         );
                     }
                 }
-
                 if (typedArray) {
-                    Uint8Array array = Uint8Array::New(
-                        env,
-                        count
-                    );
-                    if (!result.valueBytes.empty()) {
-                        memcpy(
-                            array.Data(),
-                            result.valueBytes.data(),
-                            result.valueBytes.size()
-                        );
+
+                    const FormatterStatus status = restoreTypedArray();
+
+                    if (status != FormatterStatus::Success) {
+                        output = env.Undefined();
+                        return status;
                     }
-                    typedRestored = array;
                 }
                 else {
                     for (size_t i = 0; i < count; ++i) {
@@ -484,7 +691,8 @@ FormatterStatus OutputFormatter::Restore(
         result,
         output,
         error,
-        false
+        false,
+        nullptr
     );
 }
 
@@ -496,7 +704,7 @@ FormatterStatus OutputFormatter::Restore(
 FormatterStatus OutputFormatter::RestoreAll(
     Env env,
     const PreparedComputeTask& prepared,
-    const vector<ResultData>& results,
+    vector<ResultData>& results,
     Value& output,
     string& error
 ) {
@@ -534,7 +742,7 @@ FormatterStatus OutputFormatter::RestoreAll(
 
         auto restoreNamedResult = [&](
             const PreparedResult& descriptor,
-            const ResultData& result
+            ResultData& result
         ) -> FormatterStatus {
 
             if (descriptor.name.empty()) {
@@ -554,7 +762,8 @@ FormatterStatus OutputFormatter::RestoreAll(
                 result,
                 restoredValue,
                 restoreError,
-                true
+                true,
+                &result
             );
 
             if (status != FormatterStatus::Success) {

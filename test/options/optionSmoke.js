@@ -16,6 +16,12 @@ const kernelSource = fs.readFileSync(
     'utf8'
 )
 
+const aboutSVM = native.getOpenCLDevices()
+
+console.log("About SVM")
+console.dir(aboutSVM, { depth: null })
+console.log("---")
+
 // 1. Перевіряємо доступні OpenCL-пристрої.
 
 const info = native.getOpenCLDevices()
@@ -60,9 +66,24 @@ try {
     console.log('OpenCL session initialized.')
     console.log('Execution slots: 2')
     console.log('OpenCL kernels compiled successfully.')
+
+    // 3. Перевіряємо mapped OpenCL buffers.
+
+    const mappedResult = native.runMappedBufferSmokeTest()
+
+    console.log('Mapped buffer test:')
+    console.dir(mappedResult, { depth: null })
+
+    assert.equal(
+        mappedResult.status,
+        0,
+        mappedResult.error || 'Mapped buffer test failed.'
+    )
+
+    console.log('Mapped OpenCL buffers passed.')
 }
 finally {
-    // 3. Звільняємо ресурси.
+    // 4. Звільняємо ресурси.
 
     if (initialized) {
         native.disposeOpenCL()

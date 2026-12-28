@@ -286,6 +286,10 @@ FormatterStatus AppendValue(
 // Форматування TypedArray.
 // Тип TypedArray повинен точно відповідати valueType.
 
+// Форматування TypedArray без копіювання.
+// Зберігається покажчик на пам'ять JavaScript
+// та сильне посилання на backing ArrayBuffer.
+
 FormatterStatus PrepareTypedArray(
     const Value& data,
     const GpuValueType valueType,
@@ -302,7 +306,9 @@ FormatterStatus PrepareTypedArray(
         return FormatterStatus::InvalidValue;
     }
 
-    TypedArray typedArray = data.As<TypedArray>();
+    // ----------------------------------------
+    // 1. Визначаємо очікуваний тип TypedArray.
+    // ----------------------------------------
 
     napi_typedarray_type expectedType;
 
@@ -329,49 +335,162 @@ FormatterStatus PrepareTypedArray(
         }
     }
 
-    if (typedArray.TypedArrayType() != expectedType) {
+    // ----------------------------------------
+    // 2. Отримуємо метадані TypedArray.
+    // ----------------------------------------
+
+    const Napi::Env env = data.Env();
+
+    napi_typedarray_type actualType{};
+    size_t count = 0;
+
+    void* typedArrayData = nullptr;
+    napi_value backingBufferValue = nullptr;
+
+    const napi_status typedArrayStatus =
+        napi_get_typedarray_info(
+            env,
+            data,
+            &actualType,
+            &count,
+            &typedArrayData,
+            &backingBufferValue,
+            nullptr
+        );
+
+    if (typedArrayStatus != napi_ok) {
+        error = "Failed to retrieve TypedArray information.";
+        return FormatterStatus::InvalidInput;
+    }
+    if (actualType != expectedType) {
         error = "TypedArray type does not match valueType.";
         return FormatterStatus::InvalidValue;
     }
 
-    const size_t count = typedArray.ElementLength();
-    const size_t byteLength = typedArray.ByteLength();
     const size_t elementSize = GetValueTypeSize(valueType);
 
-    if (
-        count > numeric_limits<size_t>::max() / elementSize ||
-        byteLength != count * elementSize
-    ) {
-        error = "Invalid TypedArray byte length.";
+    if (elementSize == 0) {
+        error = "Unsupported TypedArray element size.";
+        return FormatterStatus::UnsupportedValueType;
+    }
+    if (count > numeric_limits<size_t>::max() / elementSize) {
+        error = "TypedArray byte length overflow.";
         return FormatterStatus::InvalidInput;
     }
 
-    output.elementCount = count;
-
-    if (byteLength > 0) {
-
-        ArrayBuffer arrayBuffer = typedArray.ArrayBuffer();
-
-        const auto* source = static_cast<const uint8_t*>(
-            arrayBuffer.Data()
-        ) + typedArray.ByteOffset();
-
-        output.valueBytes.assign(
-            source,
-            source + byteLength
-        );
+    const size_t byteLength = count * elementSize;
+    if (byteLength > 0 && typedArrayData == nullptr) {
+        error = "TypedArray contains data but has no valid data pointer.";
+        return FormatterStatus::InvalidInput;
     }
+
+    // ----------------------------------------
+    // 3. Перевіряємо backing buffer.
+    // ----------------------------------------
+
+    bool isArrayBuffer = false;
+
+    if (
+        napi_is_arraybuffer(
+            env,
+            backingBufferValue,
+            &isArrayBuffer
+        ) != napi_ok ||
+        !isArrayBuffer
+    ) {
+        error =
+            "TypedArray must be backed by a regular ArrayBuffer. "
+            "SharedArrayBuffer is not supported.";
+
+        return FormatterStatus::InvalidInput;
+    }
+
+    // Забороняємо використання вже від'єднаного ArrayBuffer.
+
+    bool isDetached = false;
+
+    if (
+        napi_is_detached_arraybuffer(
+            env,
+            backingBufferValue,
+            &isDetached
+        ) != napi_ok ||
+        isDetached
+    ) {
+        error = "TypedArray backing ArrayBuffer is detached.";
+        return FormatterStatus::InvalidInput;
+    }
+
+    // Resizable ArrayBuffer не можна використовувати,
+    // оскільки його розширення або скорочення може
+    // змінити адресу зовнішніх даних під час виконання Worker.
+
+    Object backingBufferObject(env, backingBufferValue);
+
+    Value resizableValue = backingBufferObject.Get("resizable");
+
+    if (
+        resizableValue.IsBoolean() &&
+        resizableValue.As<Boolean>().Value()
+    ) {
+        error = "Resizable ArrayBuffer is not supported " "for asynchronous zero-copy input.";
+        return FormatterStatus::InvalidInput;
+    }
+
+    // ----------------------------------------
+    // 4. Перевіряємо Boolean.
+    // ----------------------------------------
 
     // Boolean передається як Uint8Array зі значеннями 0 або 1.
 
     if (valueType == GpuValueType::Boolean) {
-        for (const uint8_t value : output.valueBytes) {
-            if (value > 1) {
+
+        const auto* values = static_cast<const uint8_t*>(typedArrayData);
+
+        for (size_t i = 0; i < count; ++i) {
+            if (values[i] > 1) {
                 error = "Boolean TypedArray values must be 0 or 1.";
                 return FormatterStatus::InvalidValue;
             }
         }
     }
+
+    // ----------------------------------------
+    // 5. Створюємо сильне посилання.
+    // ----------------------------------------
+
+    // Після завершення InputFormatter локальні Napi::Value
+    // більше не гарантують життя backing ArrayBuffer.
+    //
+    // Reference із лічильником 1 утримує його до завершення
+    // життєвого циклу PreparedComputeTask.
+
+    Reference<Object> backingBufferReference = Reference<Object>::New(
+        backingBufferObject,
+        1
+    );
+
+    // ----------------------------------------
+    // 6. Зберігаємо зовнішні дані.
+    // ----------------------------------------
+
+    output.elementCount = count;
+
+    // napi_get_typedarray_info повертає адресу вже
+    // з урахуванням byteOffset.
+    //
+    // Тому додатково застосовувати ByteOffset не потрібно.
+
+    output.externalData = static_cast<const uint8_t*>(typedArrayData);
+
+    output.externalByteLength = byteLength;
+    output.backingBuffer = move(backingBufferReference);
+    output.usesExternalData = true;
+
+    // Копіювання в valueBytes не виконується.
+
+    output.valueBytes.clear();
+    output.stringOffsets.clear();
 
     return FormatterStatus::Success;
 }

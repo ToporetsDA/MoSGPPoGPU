@@ -244,10 +244,47 @@ Value ExecuteComputeTask(const CallbackInfo& info) {
     return env.Undefined();
 }
 
-// У Init() замінити реєстрацію addArraysOpenCL:
-// exports.Set("executeComputeTask", Function::New(env, ExecuteComputeTask));
-// Старий AddArraysOpenCL не реєструвати.
+// Перевірка mapped OpenCL buffers.
 
+Value RunMappedBufferSmokeTest(
+    const CallbackInfo& info
+) {
+
+    Env env = info.Env();
+
+    if (info.Length() != 0) {
+        TypeError::New(
+            env,
+            "Expected no arguments."
+        ).ThrowAsJavaScriptException();
+        return env.Null();
+    }
+
+    shared_ptr<OpenCLSession> session;
+
+    {
+        lock_guard<mutex> lock(sessionMutex);
+        session = activeOpenCLSession;
+    }
+
+    if (!session) {
+        return MakeInitializationResult(
+            env,
+            OpenCLSession::SessionNotInitialized,
+            "OpenCL is not initialized."
+        );
+    }
+
+    string error;
+
+    const int status = session->RunMappedBufferSmokeTest(error);
+
+    return MakeInitializationResult(
+        env,
+        status,
+        error
+    );
+}
 
 // Reg. methods
 Object Init(
@@ -270,6 +307,11 @@ Object Init(
     exports.Set(
         "executeComputeTask",
         Function::New(env, ExecuteComputeTask)
+    );
+
+    exports.Set(
+        "runMappedBufferSmokeTest",
+        Function::New(env, RunMappedBufferSmokeTest)
     );
 
     return exports;

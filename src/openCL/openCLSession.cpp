@@ -5,6 +5,7 @@
 #include <limits>
 
 namespace {
+
     void SetOpenCLError(
         string& error,
         const string& message,
@@ -55,6 +56,10 @@ namespace {
         // elementCount тут означає кількість рядків, а не байтів.
         if (data.valueType == GpuValueType::String) {
 
+            if (data.usesExternalData) {
+                error = "String input cannot use external TypedArray storage.";
+                return false;
+            }
             if (
                 data.elementCount == numeric_limits<size_t>::max() ||
                 data.stringOffsets.size() != data.elementCount + 1
@@ -88,18 +93,19 @@ namespace {
             error = "Unsupported input value type.";
             return false;
         }
-        if (
-            data.elementCount >
-            numeric_limits<size_t>::max() / elementSize
-        ) {
+        if (data.elementCount > numeric_limits<size_t>::max() / elementSize) {
             error = "Input buffer size overflow.";
             return false;
         }
 
         outputBytes = data.elementCount * elementSize;
 
-        if (outputBytes != data.valueBytes.size()) {
+        if (outputBytes != data.ByteSize()) {
             error = "Input buffer byte count does not match element count.";
+            return false;
+        }
+        if (outputBytes > 0 && data.Data() == nullptr) {
+            error = "Input buffer has an invalid data pointer.";
             return false;
         }
 
@@ -111,11 +117,9 @@ namespace {
         const size_t value,
         cl_uint& output
     ) {
-
         if (value > numeric_limits<cl_uint>::max()) {
             return false;
         }
-
         output = static_cast<cl_uint>(value);
         return true;
     }
@@ -885,7 +889,7 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
                     *slot,
                     i,
                     bytes,
-                    input.data.valueBytes.data(),
+                    input.data.Data(),
                     error
                 );
 
@@ -908,14 +912,17 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
                 input.data.valueType == GpuValueType::Int32
             ) {
 
-                if (input.data.valueBytes.size() != sizeof(int32_t)) {
+                if (
+                    input.data.ByteSize() != sizeof(int32_t) ||
+                    input.data.Data() == nullptr
+                ) {
                     error = "Invalid Int32 scalar input.";
                     return InvalidInput;
                 }
 
                 memcpy(
                     &value.operation.int32ScalarValue,
-                    input.data.valueBytes.data(),
+                    input.data.Data(),
                     sizeof(int32_t)
                 );
 
@@ -1471,8 +1478,7 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
             // Визначаємо розмір вихідного буфера.
             // ----------------------------------------
 
-            const size_t resultElementSize =
-                GetGpuElementSize(finalValue.operation.valueType);
+            const size_t resultElementSize = GetGpuElementSize(finalValue.operation.valueType);
 
             if (resultElementSize == 0) {
                 error = "String output is not supported by the current kernels.";
@@ -1577,6 +1583,498 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
     }
     catch (...) {
         error = "Unknown ComputeTask execution error.";
+        return InternalError;
+    }
+}
+
+// ============================================================
+// Diagnostic: mapped OpenCL buffer
+//
+// 1. Allocate host-accessible OpenCL buffers.
+// 2. Map input buffers.
+// 3. Write input data from CPU.
+// 4. Unmap input buffers.
+// 5. Execute an OpenCL kernel.
+// 6. Map output buffer.
+// 7. Validate the result.
+// ============================================================
+
+int OpenCLSession::RunMappedBufferSmokeTest(
+    string& error
+) {
+
+    error.clear();
+
+    if (!initialized_) {
+        error = "OpenCL session is not initialized.";
+        return SessionNotInitialized;
+    }
+
+    // ----------------------------------------
+    // 1. Отримуємо execution slot.
+    // ----------------------------------------
+
+    ExecutionSlot* slot = AcquireSlot();
+
+    if (slot == nullptr) {
+        error = "No available OpenCL execution slot.";
+        return ExecutionSlotUnavailable;
+    }
+
+    auto releaseSlot = [this](
+        ExecutionSlot* current
+    ) {
+        ReleaseSlot(current);
+    };
+
+    unique_ptr<ExecutionSlot, decltype(releaseSlot)> slotGuard(
+        slot,
+        releaseSlot
+    );
+
+    try {
+
+        // ----------------------------------------
+        // 2. Тимчасові ресурси тесту.
+        // ----------------------------------------
+
+        struct MappedResources {
+
+            cl_command_queue queue = nullptr;
+
+            cl_mem inputA = nullptr;
+            cl_mem inputB = nullptr;
+            cl_mem output = nullptr;
+
+            void* mappedA = nullptr;
+            void* mappedB = nullptr;
+            void* mappedOutput = nullptr;
+
+            bool pendingCommands = false;
+
+            ~MappedResources() {
+
+                // Незакриті mapping-и потрібно відобразити назад.
+
+                auto unmap = [&](
+                    cl_mem buffer,
+                    void*& pointer
+                ) {
+
+                    if (
+                        buffer != nullptr &&
+                        pointer != nullptr
+                    ) {
+
+                        const cl_int status =
+                            clEnqueueUnmapMemObject(
+                                queue,
+                                buffer,
+                                pointer,
+                                0,
+                                nullptr,
+                                nullptr
+                            );
+
+                        if (status == CL_SUCCESS) {
+                            pointer = nullptr;
+                            pendingCommands = true;
+                        }
+                    }
+                };
+
+                unmap(inputA, mappedA);
+                unmap(inputB, mappedB);
+                unmap(output, mappedOutput);
+
+                if (pendingCommands && queue != nullptr) {
+                    clFinish(queue);
+                }
+
+                if (inputA != nullptr) {
+                    clReleaseMemObject(inputA);
+                }
+
+                if (inputB != nullptr) {
+                    clReleaseMemObject(inputB);
+                }
+
+                if (output != nullptr) {
+                    clReleaseMemObject(output);
+                }
+            }
+
+        } resources;
+
+        resources.queue = slot->queue;
+
+        // ----------------------------------------
+        // 3. Тестові вхідні дані.
+        // ----------------------------------------
+
+        constexpr size_t count = 4;
+
+        constexpr size_t bytes =
+            count * sizeof(int32_t);
+
+        const int32_t inputA[] = {
+            100, 50, -10, 17
+        };
+
+        const int32_t inputB[] = {
+            30, 25, -20, 7
+        };
+
+        const int32_t expected[] = {
+            70, 25, 10, 10
+        };
+
+        // ----------------------------------------
+        // 4. Створення mapped buffers.
+        // ----------------------------------------
+
+        const cl_mem_flags flags =
+            CL_MEM_READ_WRITE |
+            CL_MEM_ALLOC_HOST_PTR;
+
+        auto createBuffer = [&](
+            cl_mem& buffer,
+            const string& name
+        ) -> bool {
+
+            cl_int status = CL_SUCCESS;
+
+            buffer = clCreateBuffer(
+                context_,
+                flags,
+                bytes,
+                nullptr,
+                &status
+            );
+
+            if (
+                status != CL_SUCCESS ||
+                buffer == nullptr
+            ) {
+
+                SetOpenCLError(
+                    error,
+                    "Failed to create mapped buffer '" + name + "'.",
+                    status
+                );
+
+                return false;
+            }
+
+            return true;
+        };
+
+        if (!createBuffer(resources.inputA, "inputA")) {
+            return BufferCreationFailed;
+        }
+
+        if (!createBuffer(resources.inputB, "inputB")) {
+            return BufferCreationFailed;
+        }
+
+        if (!createBuffer(resources.output, "output")) {
+            return BufferCreationFailed;
+        }
+
+        // ----------------------------------------
+        // 5. Допоміжне відображення буфера.
+        // ----------------------------------------
+
+        auto mapBuffer = [&](
+            cl_mem buffer,
+            cl_map_flags mapFlags,
+            void*& mapped,
+            const string& name
+        ) -> bool {
+
+            cl_int status = CL_SUCCESS;
+
+            mapped = clEnqueueMapBuffer(
+                resources.queue,
+                buffer,
+                CL_TRUE,
+                mapFlags,
+                0,
+                bytes,
+                0,
+                nullptr,
+                nullptr,
+                &status
+            );
+
+            if (
+                status != CL_SUCCESS ||
+                mapped == nullptr
+            ) {
+
+                SetOpenCLError(
+                    error,
+                    "Failed to map buffer '" + name + "'.",
+                    status
+                );
+
+                return false;
+            }
+
+            return true;
+        };
+
+        // ----------------------------------------
+        // 6. Допоміжне зняття mapping.
+        // ----------------------------------------
+
+        auto unmapBuffer = [&](
+            cl_mem buffer,
+            void*& mapped,
+            const string& name
+        ) -> bool {
+
+            if (mapped == nullptr) {
+                error = "Buffer '" + name + "' is not mapped.";
+                return false;
+            }
+
+            cl_int status = clEnqueueUnmapMemObject(
+                resources.queue,
+                buffer,
+                mapped,
+                0,
+                nullptr,
+                nullptr
+            );
+
+            if (status != CL_SUCCESS) {
+
+                SetOpenCLError(
+                    error,
+                    "Failed to unmap buffer '" + name + "'.",
+                    status
+                );
+
+                return false;
+            }
+
+            mapped = nullptr;
+            resources.pendingCommands = true;
+
+            return true;
+        };
+
+        // ----------------------------------------
+        // 7. Записуємо перший вхід.
+        // ----------------------------------------
+
+        if (!mapBuffer(
+            resources.inputA,
+            CL_MAP_WRITE,
+            resources.mappedA,
+            "inputA"
+        )) {
+            return InternalError;
+        }
+
+        memcpy(
+            resources.mappedA,
+            inputA,
+            bytes
+        );
+
+        if (!unmapBuffer(
+            resources.inputA,
+            resources.mappedA,
+            "inputA"
+        )) {
+            return InternalError;
+        }
+
+        // ----------------------------------------
+        // 8. Записуємо другий вхід.
+        // ----------------------------------------
+
+        if (!mapBuffer(
+            resources.inputB,
+            CL_MAP_WRITE,
+            resources.mappedB,
+            "inputB"
+        )) {
+            return InternalError;
+        }
+
+        memcpy(
+            resources.mappedB,
+            inputB,
+            bytes
+        );
+
+        if (!unmapBuffer(
+            resources.inputB,
+            resources.mappedB,
+            "inputB"
+        )) {
+            return InternalError;
+        }
+
+        // ----------------------------------------
+        // 9. Отримуємо наявне OpenCL-ядро.
+        // ----------------------------------------
+
+        cl_kernel kernel = GetKernel(
+            *slot,
+            "subtract_i32",
+            error
+        );
+
+        if (kernel == nullptr) {
+            return KernelCreationFailed;
+        }
+
+        // ----------------------------------------
+        // 10. Передаємо аргументи ядру.
+        // ----------------------------------------
+
+        const cl_uint aIsScalar = 0;
+        const cl_uint bIsScalar = 0;
+
+        const cl_uint workItemCount =
+            static_cast<cl_uint>(count);
+
+        vector<KernelArgument> arguments = {
+
+            { sizeof(cl_mem), &resources.inputA },
+            { sizeof(cl_uint), &aIsScalar },
+
+            { sizeof(cl_mem), &resources.inputB },
+            { sizeof(cl_uint), &bIsScalar },
+
+            { sizeof(cl_mem), &resources.output },
+            { sizeof(cl_uint), &workItemCount }
+        };
+
+        int status = SetKernelArguments(
+            kernel,
+            arguments,
+            error
+        );
+
+        if (status != Success) {
+            return status;
+        }
+
+        // ----------------------------------------
+        // 11. Виконуємо GPU kernel.
+        // ----------------------------------------
+
+        const size_t globalSize = count;
+
+        cl_int openCLStatus = clEnqueueNDRangeKernel(
+            resources.queue,
+            kernel,
+            1,
+            nullptr,
+            &globalSize,
+            nullptr,
+            0,
+            nullptr,
+            nullptr
+        );
+
+        if (openCLStatus != CL_SUCCESS) {
+
+            SetOpenCLError(
+                error,
+                "Failed to enqueue mapped-buffer test kernel.",
+                openCLStatus
+            );
+
+            return KernelEnqueueFailed;
+        }
+
+        resources.pendingCommands = true;
+
+        // ----------------------------------------
+        // 12. Отримуємо результат через mapping.
+        // ----------------------------------------
+
+        if (!mapBuffer(
+            resources.output,
+            CL_MAP_READ,
+            resources.mappedOutput,
+            "output"
+        )) {
+            return BufferReadFailed;
+        }
+
+        const auto* actual =
+            static_cast<const int32_t*>(
+                resources.mappedOutput
+            );
+
+        // ----------------------------------------
+        // 13. Перевіряємо результат.
+        // ----------------------------------------
+
+        for (size_t i = 0; i < count; ++i) {
+
+            if (actual[i] != expected[i]) {
+
+                error =
+                    "Mapped-buffer test failed at index " +
+                    to_string(i) +
+                    ". Expected " +
+                    to_string(expected[i]) +
+                    ", got " +
+                    to_string(actual[i]) +
+                    ".";
+
+                return InvalidResult;
+            }
+        }
+
+        // ----------------------------------------
+        // 14. Знімаємо mapping результату.
+        // ----------------------------------------
+
+        if (!unmapBuffer(
+            resources.output,
+            resources.mappedOutput,
+            "output"
+        )) {
+            return InternalError;
+        }
+
+        // Очікуємо завершення всіх операцій перед
+        // звільненням тимчасових OpenCL-буферів.
+
+        openCLStatus = clFinish(resources.queue);
+
+        if (openCLStatus != CL_SUCCESS) {
+
+            SetOpenCLError(
+                error,
+                "Failed to finish mapped-buffer test queue.",
+                openCLStatus
+            );
+
+            return InternalError;
+        }
+
+        resources.pendingCommands = false;
+
+        return Success;
+    }
+    catch (const exception& e) {
+
+        error = e.what();
+        return InternalError;
+    }
+    catch (...) {
+
+        error = "Unknown mapped-buffer test error.";
         return InternalError;
     }
 }

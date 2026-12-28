@@ -91,6 +91,11 @@ public:
         string& error
     );
 
+    // Перевірка mapped OpenCL buffers.
+    int RunMappedBufferSmokeTest(
+        string& error
+    );
+
 private:
 
     // невласницький покажчик

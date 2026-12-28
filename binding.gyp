@@ -45,7 +45,7 @@
             ],
 
             "defines": [
-                "CL_TARGET_OPENCL_VERSION=120"
+                "CL_TARGET_OPENCL_VERSION=200"
             ]
         }
     ]

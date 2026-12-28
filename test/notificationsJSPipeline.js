@@ -313,17 +313,28 @@ const validateGpuResults = (
     userCount
 ) => {
 
+    const simpleCount = Math.ceil(activityCount / 2)
+    const weekdayCount = Math.floor(activityCount / 2)
+
+    // Перший ComputeTask завжди виконується.
+    // Другий потрібен лише за наявності weekdayItems.
+    // Два останні виконуються завжди.
+
+    const expectedTaskCount = weekdayCount > 0 ? 4 : 3
+
     assert.equal(
         results.length,
-        3,
+        expectedTaskCount,
         'Unexpected number of GPU ComputeTasks.'
     )
 
+    let resultIndex = 0
+
     // ========================================
-    // 1. findNextOccurrenceStarts
+    // 1. Одноразові активності та інтервали.
     // ========================================
 
-    const occurrenceResults = results[0]
+    const occurrenceResults = results[resultIndex++]
 
     assert.deepEqual(
         Object.keys(occurrenceResults).sort(),
@@ -335,11 +346,26 @@ const validateGpuResults = (
         candidateOrdinals
     } = occurrenceResults
 
-    assert.ok(simpleValid instanceof Uint8Array)
-    assert.ok(candidateOrdinals instanceof Float32Array)
+    assert.ok(
+        simpleValid instanceof Uint8Array,
+        'simpleValid must be Uint8Array.'
+    )
 
-    assert.equal(simpleValid.length, activityCount)
-    assert.equal(candidateOrdinals.length, 0)
+    assert.ok(
+        candidateOrdinals instanceof Float32Array,
+        'candidateOrdinals must be Float32Array.'
+    )
+
+    assert.equal(
+        simpleValid.length,
+        simpleCount
+    )
+
+    // У поточному fixture немає повторень через N днів.
+    assert.equal(
+        candidateOrdinals.length,
+        0
+    )
 
     assert.ok(
         Array.from(simpleValid).every(value => value === 1),
@@ -347,67 +373,57 @@ const validateGpuResults = (
     )
 
     // ========================================
-    // 2. Об'єднаний ComputeTask:
-    //    weekday + conditions.
+    // 2. Повторення у вибрані дні тижня.
     // ========================================
 
-    const conditionResults = results[1]
+    if (weekdayCount > 0) {
 
-    assert.ok(
-        Object.prototype.hasOwnProperty.call(
-            conditionResults,
-            'conditions'
+        const weekdayMatches = results[resultIndex++]
+
+        assert.ok(
+            Array.isArray(weekdayMatches),
+            'weekdayMatches must be a regular JavaScript Array.'
         )
-    )
 
-    const conditions = conditionResults.conditions
-
-    assert.ok(
-        conditions instanceof Uint8Array,
-        'conditions must be Uint8Array.'
-    )
-
-    assert.equal(conditions.length, activityCount)
-
-    assert.ok(
-        Array.from(conditions).every(value => value === 1),
-        'Invalid GPU condition values.'
-    )
-
-    // Додаткові результати існують тільки тоді,
-    // коли у вхідному наборі є повторення за днями тижня.
-
-    if (
-        Object.prototype.hasOwnProperty.call(
-            conditionResults,
-            'weekdayMatches'
-        )
-    ) {
-
-        const {
-            weekdayMatches,
-            weekdayConditions
-        } = conditionResults
-
-        assert.ok(weekdayMatches instanceof Uint8Array)
-        assert.ok(weekdayConditions instanceof Uint8Array)
+        const expectedCandidateCount = weekdayCount * 8
 
         assert.equal(
             weekdayMatches.length,
-            weekdayConditions.length
+            expectedCandidateCount
         )
 
-        assert.equal(
-            weekdayMatches.length % 8,
-            0
+        assert.ok(
+            weekdayMatches.every(value => value === 1),
+            'Invalid weekdayMatches values.'
         )
     }
 
     // ========================================
-    // 3. Отримувачі сповіщень.
+    // 3. Перевірка часового обмеження.
     // ========================================
 
-    const recipients = results[2]
+    const conditions = results[resultIndex++]
+
+    assert.ok(
+        Array.isArray(conditions),
+        'Conditions must be a regular JavaScript Array.'
+    )
+
+    assert.equal(
+        conditions.length,
+        activityCount
+    )
+
+    assert.ok(
+        conditions.every(value => value === 1),
+        'Invalid GPU condition values.'
+    )
+
+    // ========================================
+    // 4. Вибір отримувачів.
+    // ========================================
+
+    const recipients = results[resultIndex++]
 
     assert.equal(
         recipients.length,
@@ -417,7 +433,13 @@ const validateGpuResults = (
 
     assert.ok(
         Array.from(recipients).every(value => value === 1),
-        'Invalid GPU values for selectActivityNotificationRecipientsGPU.'
+        'Invalid GPU recipient values.'
+    )
+
+    assert.equal(
+        resultIndex,
+        results.length,
+        'Some GPU ComputeTask results were not validated.'
     )
 }
 

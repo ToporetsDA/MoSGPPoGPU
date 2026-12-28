@@ -2,6 +2,9 @@
 
 #include "DataFormatter.h"
 
+#include <memory>
+#include <utility>
+
 class OutputFormatter final {
 
 public:
@@ -18,7 +21,7 @@ public:
     static FormatterStatus RestoreAll(
         Env env,
         const PreparedComputeTask& prepared,
-        const vector<ResultData>& results,
+        vector<ResultData>& results,
         Value& output,
         string& error
     );
