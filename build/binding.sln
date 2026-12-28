@@ -13,18 +13,18 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "(node-addon-api)", "..\node
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
-		Release|x64 = Release|x64
 		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
-		{1BFB9D41-1420-EC6E-3BF3-06388CF45EDD}.Release|x64.ActiveCfg = Release|x64
-		{1BFB9D41-1420-EC6E-3BF3-06388CF45EDD}.Release|x64.Build.0 = Release|x64
 		{1BFB9D41-1420-EC6E-3BF3-06388CF45EDD}.Debug|x64.ActiveCfg = Debug|x64
 		{1BFB9D41-1420-EC6E-3BF3-06388CF45EDD}.Debug|x64.Build.0 = Debug|x64
-		{FB9C3D86-1078-45C8-6C90-7F5660C2DF8B}.Release|x64.ActiveCfg = Release|x64
-		{FB9C3D86-1078-45C8-6C90-7F5660C2DF8B}.Release|x64.Build.0 = Release|x64
+		{1BFB9D41-1420-EC6E-3BF3-06388CF45EDD}.Release|x64.ActiveCfg = Release|x64
+		{1BFB9D41-1420-EC6E-3BF3-06388CF45EDD}.Release|x64.Build.0 = Release|x64
 		{FB9C3D86-1078-45C8-6C90-7F5660C2DF8B}.Debug|x64.ActiveCfg = Debug|x64
 		{FB9C3D86-1078-45C8-6C90-7F5660C2DF8B}.Debug|x64.Build.0 = Debug|x64
+		{FB9C3D86-1078-45C8-6C90-7F5660C2DF8B}.Release|x64.ActiveCfg = Release|x64
+		{FB9C3D86-1078-45C8-6C90-7F5660C2DF8B}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

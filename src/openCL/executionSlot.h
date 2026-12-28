@@ -10,9 +10,11 @@
 using namespace std;
 
 struct ExecutionBuffer {
+
     cl_mem memory = nullptr;
     size_t capacityBytes = 0;
     cl_mem_flags flags = 0;
+    void* mappedPointer = nullptr;
 };
 
 struct ExecutionSlot {

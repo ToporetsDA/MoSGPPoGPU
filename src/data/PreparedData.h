@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <napi.h>
+#include <memory>
 
 using namespace std;
 using namespace Napi;
@@ -25,54 +26,30 @@ enum class GpuValueType : uint8_t {
 };
 
 // Підготовлений бінарний буфер.
-// Підготовлений бінарний буфер.
 struct PreparedBuffer {
 
     GpuValueType valueType = GpuValueType::Int32;
-
     size_t elementCount = 0;
-
-    // Власне сховище для скалярів, звичайних масивів і рядків.
     vector<uint8_t> valueBytes;
-
-    // Невласницьке посилання на пам'ять JavaScript TypedArray.
     const uint8_t* externalData = nullptr;
-
-    // Розмір зовнішнього буфера.
     size_t externalByteLength = 0;
-
-    // Сильне посилання на backing ArrayBuffer.
-    // Утримує зовнішню пам'ять живою до завершення Worker.
-    Napi::Reference<Napi::Object> backingBuffer;
-
-    // true — використовується зовнішня пам'ять.
-    // false — використовується valueBytes.
+    Reference<Object> backingBuffer;
     bool usesExternalData = false;
-
-    // Метадані рядкових значень.
     vector<size_t> stringOffsets;
 
-    // Забороняємо копіювання через невласницький покажчик
-    // і N-API reference.
     PreparedBuffer() = default;
 
     PreparedBuffer(const PreparedBuffer&) = delete;
-
     PreparedBuffer& operator=(const PreparedBuffer&) = delete;
 
-    // Дозволяємо переміщення між структурами ComputeTask.
     PreparedBuffer(PreparedBuffer&&) = default;
-
     PreparedBuffer& operator=(PreparedBuffer&&) = default;
 
-    // Отримання адреси даних без копіювання.
     const uint8_t* Data() const noexcept {
         return usesExternalData
             ? externalData
             : valueBytes.data();
     }
-
-    // Фактичний розмір даних.
     size_t ByteSize() const noexcept {
         return usesExternalData
             ? externalByteLength
@@ -155,4 +132,22 @@ struct ResultData {
 
     vector<uint8_t> valueBytes;
     vector<size_t> stringOffsets;
+
+    // Резервуються для зовнішнього сховища,
+    // але в поточному OpenCL pipeline не використовуються.
+    uint8_t* externalData = nullptr;
+    size_t externalByteLength = 0;
+    shared_ptr<void> externalOwner;
+
+    const uint8_t* Data() const noexcept {
+        return externalData != nullptr
+            ? externalData
+            : valueBytes.data();
+    }
+
+    size_t ByteSize() const noexcept {
+        return externalData != nullptr
+            ? externalByteLength
+            : valueBytes.size();
+    }
 };

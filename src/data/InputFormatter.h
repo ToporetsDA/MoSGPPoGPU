@@ -3,6 +3,13 @@
 #include "DataFormatter.h"
 
 #include <unordered_set>
+#include <cstring>
+#include <limits>
+#include <memory>
+
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 
 class InputFormatter final {
 

@@ -126,6 +126,16 @@ size_t GetValueTypeSize(const GpuValueType type) {
     return 0;
 }
 
+// ============================================================
+// Intel OpenCL host-pointer alignment
+//
+// Page alignment: 4096 bytes.
+// Cache line size: 64 bytes.
+//
+// CL_MEM_USE_HOST_PTR може використовувати цю пам'ять
+// без додаткового копіювання на Intel Processor Graphics.
+// ============================================================
+
 // Додавання POD-значення до бінарного буфера.
 
 template<typename T>
@@ -588,6 +598,7 @@ FormatterStatus InputFormatter::PrepareInput(
                 output.data,
                 error
             );
+
             if (status != FormatterStatus::Success) {
                 output = PreparedInput{};
                 return status;

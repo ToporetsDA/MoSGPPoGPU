@@ -31,10 +31,15 @@ const SCENARIOS = [
     { activityCount: 500, userCount: 32 },
     { activityCount: 1000, userCount: 32 },
     { activityCount: 2500, userCount: 32 },
+    { activityCount: 5000, userCount: 32 },
 
     // Збільшення кількості онлайн-користувачів.
     { activityCount: 1000, userCount: 100 },
-    { activityCount: 1000, userCount: 250 }
+    { activityCount: 1000, userCount: 250 },
+    { activityCount: 1000, userCount: 300 },
+    { activityCount: 1000, userCount: 400 },
+    { activityCount: 1000, userCount: 500 },
+    { activityCount: 1000, userCount: 600 }
 ]
 
 // Кількість прогрівальних запусків кожного режиму.

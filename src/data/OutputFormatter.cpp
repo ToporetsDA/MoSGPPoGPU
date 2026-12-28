@@ -19,10 +19,16 @@ void FinalizeResultBuffer(
     void*,
     void* finalizeHint
 ) {
-
     delete static_cast<vector<uint8_t>*>(finalizeHint);
 }
 
+void FinalizeExternalResultBuffer(
+    napi_env,
+    void*,
+    void* finalizeHint
+) {
+    delete static_cast<shared_ptr<void>*>(finalizeHint);
+}
 
 // Створення TypedArray без копіювання результату.
 //
@@ -85,8 +91,16 @@ FormatterStatus CreateTypedArrayFromResult(
 
     const size_t byteLength = result.elementCount * elementSize;
 
-    if (result.valueBytes.size() != byteLength) {
+    if (result.ByteSize() != byteLength) {
         error = "TypedArray result byte count is invalid.";
+        return FormatterStatus::InvalidResult;
+    }
+
+    const uint8_t* source = result.Data();
+
+    if (byteLength > 0 && source == nullptr) {
+
+        error = "TypedArray result has an invalid data pointer.";
         return FormatterStatus::InvalidResult;
     }
 
@@ -99,8 +113,8 @@ FormatterStatus CreateTypedArrayFromResult(
     // Порожній результат не потребує зовнішнього сховища.
 
     if (byteLength == 0) {
-        const napi_status status =
-            napi_create_arraybuffer(
+
+        const napi_status status = napi_create_arraybuffer(
                 env,
                 0,
                 nullptr,
@@ -117,23 +131,96 @@ FormatterStatus CreateTypedArrayFromResult(
     }
     else {
 
-        // ----------------------------------------
-        // 3.1. Переміщуємо володіння вектором.
-        // ----------------------------------------
+        if (result.externalData != nullptr) {
 
-        // Самі байти не копіюються.
-        // Переміщується лише володіння сховищем vector.
+            // ========================================
+            // OpenCL mapped storage
+            // ========================================
 
-        unique_ptr<vector<uint8_t>> ownedBuffer = make_unique<vector<uint8_t>>(
-            move(result.valueBytes)
-        );
+            if (!result.externalOwner) {
 
-        // ----------------------------------------
-        // 3.2. Створюємо зовнішній ArrayBuffer.
-        // ----------------------------------------
+                error = "External result has no storage owner.";
+                return FormatterStatus::InvalidResult;
+            }
 
-        napi_status status =
-            napi_create_external_arraybuffer(
+            auto ownerHint =
+                make_unique<shared_ptr<void>>(
+                    result.externalOwner
+                );
+
+            napi_status status = napi_create_external_arraybuffer(
+                env,
+                const_cast<uint8_t*>(source),
+                byteLength,
+                FinalizeExternalResultBuffer,
+                ownerHint.get(),
+                &arrayBuffer
+            );
+
+            if (status == napi_ok) {
+
+                // Тепер володіння OpenCL storage належить
+                // JavaScript ArrayBuffer.
+                ownerHint.release();
+
+                result.externalOwner.reset();
+                result.externalData = nullptr;
+                result.externalByteLength = 0;
+            }
+            else if (status == napi_no_external_buffers_allowed) {
+
+                // Fallback: звичайний ArrayBuffer.
+                // Копіюємо, поки externalOwner ще утримує mapping.
+
+                void* destination = nullptr;
+
+                status = napi_create_arraybuffer(
+                    env,
+                    byteLength,
+                    &destination,
+                    &arrayBuffer
+                );
+
+                if (status != napi_ok || destination == nullptr) {
+
+                    error =
+                        "Failed to create fallback ArrayBuffer. N-API status: " +
+                        to_string(static_cast<int>(status));
+
+                    return FormatterStatus::InternalError;
+                }
+
+                memcpy(
+                    destination,
+                    source,
+                    byteLength
+                );
+
+                result.externalOwner.reset();
+                result.externalData = nullptr;
+                result.externalByteLength = 0;
+            }
+            else {
+
+                error =
+                    "Failed to create external OpenCL ArrayBuffer. N-API status: " +
+                    to_string(static_cast<int>(status));
+
+                return FormatterStatus::InternalError;
+            }
+        }
+        else {
+
+            // ========================================
+            // Попередній vector-based storage
+            // ========================================
+
+            unique_ptr<vector<uint8_t>> ownedBuffer =
+                make_unique<vector<uint8_t>>(
+                    move(result.valueBytes)
+                );
+
+            napi_status status = napi_create_external_arraybuffer(
                 env,
                 ownedBuffer->data(),
                 byteLength,
@@ -142,52 +229,44 @@ FormatterStatus CreateTypedArrayFromResult(
                 &arrayBuffer
             );
 
-        if (status == napi_ok) {
-            // Відтепер пам'яттю володіє JavaScript ArrayBuffer.
-            // Finalizer знищить vector після завершення використання.
-            ownedBuffer.release();
-        }
-        else if (status == napi_no_external_buffers_allowed) {
+            if (status == napi_ok) {
 
-            // ----------------------------------------
-            // 3.3. Резервний варіант.
-            // ----------------------------------------
+                ownedBuffer.release();
+            }
+            else if (status == napi_no_external_buffers_allowed) {
 
-            // Деякі runtime не дозволяють зовнішні ArrayBuffer.
-            // У такому випадку використовуємо звичайний буфер.
+                void* destination = nullptr;
 
-            void* destination = nullptr;
+                status = napi_create_arraybuffer(
+                    env,
+                    byteLength,
+                    &destination,
+                    &arrayBuffer
+                );
 
-            status = napi_create_arraybuffer(
-                env,
-                byteLength,
-                &destination,
-                &arrayBuffer
-            );
+                if (status != napi_ok || destination == nullptr) {
 
-            if (status != napi_ok || destination == nullptr) {
+                    error =
+                        "Failed to create fallback ArrayBuffer. N-API status: " +
+                        to_string(static_cast<int>(status));
+
+                    return FormatterStatus::InternalError;
+                }
+
+                memcpy(
+                    destination,
+                    ownedBuffer->data(),
+                    byteLength
+                );
+            }
+            else {
+
                 error =
-                    "Failed to create fallback ArrayBuffer. N-API status: " +
+                    "Failed to create external ArrayBuffer. N-API status: " +
                     to_string(static_cast<int>(status));
 
                 return FormatterStatus::InternalError;
             }
-
-            memcpy(
-                destination,
-                ownedBuffer->data(),
-                byteLength
-            );
-
-            // ownedBuffer автоматично знищиться після виходу
-            // з цієї області видимості.
-        }
-        else {
-            error =
-                "Failed to create external ArrayBuffer. N-API status: " +
-                to_string(static_cast<int>(status));
-
-            return FormatterStatus::InternalError;
         }
     }
 
@@ -220,20 +299,21 @@ FormatterStatus CreateTypedArrayFromResult(
 
 template<typename T>
 T ReadPod(
-    const vector<uint8_t>& bytes,
+    const uint8_t* bytes,
     const size_t index
 ) {
     T value{};
+
     memcpy(
         &value,
-        bytes.data() + index * sizeof(T),
+        bytes + index * sizeof(T),
         sizeof(T)
     );
+
     return value;
 }
 
 // Перевірка точного розміру бінарного буфера.
-
 bool HasValidBufferSize(
     const ResultData& result,
     const size_t elementSize
@@ -244,7 +324,7 @@ bool HasValidBufferSize(
     if (result.elementCount > numeric_limits<size_t>::max() / elementSize) {
         return false;
     }
-    return result.valueBytes.size() == result.elementCount * elementSize;
+    return result.ByteSize() == result.elementCount * elementSize;
 }
 
 // Відновлення одного результату.
@@ -436,8 +516,9 @@ FormatterStatus RestoreResult(
                 }
                 else {
                     for (size_t i = 0; i < count; ++i) {
+
                         const int32_t value = ReadPod<int32_t>(
-                            result.valueBytes,
+                            result.Data(),
                             i
                         );
 
@@ -477,7 +558,7 @@ FormatterStatus RestoreResult(
                     for (size_t i = 0; i < count; ++i) {
 
                         const int64_t value = ReadPod<int64_t>(
-                            result.valueBytes,
+                            result.Data(),
                             i
                         );
 
@@ -515,7 +596,7 @@ FormatterStatus RestoreResult(
                 else {
                     for (size_t i = 0; i < count; ++i) {
                         const float value = ReadPod<float>(
-                            result.valueBytes,
+                            result.Data(),
                             i
                         );
 
@@ -537,7 +618,7 @@ FormatterStatus RestoreResult(
             case GpuValueType::Boolean: {
 
                 if (
-                    result.valueBytes.size() != count ||
+                    result.ByteSize() != count ||
                     !result.stringOffsets.empty()
                 ) {
                     return fail(
@@ -550,13 +631,16 @@ FormatterStatus RestoreResult(
                 // від формату відновлення.
 
                 for (size_t i = 0; i < count; ++i) {
-                    if (result.valueBytes[i] > 1) {
+
+                    if (result.Data()[i] > 1) {
+
                         return fail(
                             FormatterStatus::InvalidValue,
                             "Boolean result values must be 0 or 1."
                         );
                     }
                 }
+
                 if (typedArray) {
 
                     const FormatterStatus status = restoreTypedArray();
@@ -567,17 +651,23 @@ FormatterStatus RestoreResult(
                     }
                 }
                 else {
+
                     for (size_t i = 0; i < count; ++i) {
-                        const uint8_t value = result.valueBytes[i];
+
+                        const uint8_t value = result.Data()[i];
+
                         // Для скаляра повертаємо JS Boolean.
                         // Для звичайного масиву — числові 0/1.
+
                         if (scalar) {
+
                             emit(
                                 i,
                                 Boolean::New(env, value == 1)
                             );
                         }
                         else {
+
                             emit(
                                 i,
                                 Number::New(env, value)
@@ -628,7 +718,7 @@ FormatterStatus RestoreResult(
                     if (end > start) {
                         value.assign(
                             reinterpret_cast<const char*>(
-                                result.valueBytes.data() + start
+                                result.Data() + start
                             ),
                             end - start
                         );
@@ -654,9 +744,7 @@ FormatterStatus RestoreResult(
         // ========================================
 
         if (!scalar) {
-            output = typedArray
-                ? typedRestored
-                : restored;
+            output = (typedArray) ? typedRestored : restored;
         }
         return FormatterStatus::Success;
     }

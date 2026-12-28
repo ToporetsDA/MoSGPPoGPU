@@ -123,6 +123,7 @@ namespace {
         output = static_cast<cl_uint>(value);
         return true;
     }
+
 }
 
 // Free res. at session's end
@@ -211,7 +212,6 @@ int OpenCLSession::FindGPU(string& error) {
     error = "No OpenCL GPU device found.";
     return NoGPUFound;
 }
-
 
 // Create new execution slot.
 int OpenCLSession::CreateExecutionSlot(
@@ -485,6 +485,37 @@ int OpenCLSession::Initialize(
 // Звільнення буферів слота.
 void OpenCLSession::ReleaseSlotBuffers(ExecutionSlot& slot) {
 
+    bool hasMappedBuffers = false;
+    // Завершуємо незакриті mapping-и, якщо вони залишилися.
+    for (auto& buffer : slot.buffers) {
+
+        if (
+            buffer.memory == nullptr ||
+            buffer.mappedPointer == nullptr
+        ) {
+            continue;
+        }
+
+        hasMappedBuffers = true;
+
+        const cl_int status = clEnqueueUnmapMemObject(
+            slot.queue,
+            buffer.memory,
+            buffer.mappedPointer,
+            0,
+            nullptr,
+            nullptr
+        );
+
+        if (status == CL_SUCCESS) {
+            buffer.mappedPointer = nullptr;
+        }
+    }
+
+    if (hasMappedBuffers && slot.queue != nullptr) {
+        clFinish(slot.queue);
+    }
+
     for (auto& buffer : slot.buffers) {
 
         if (buffer.memory != nullptr) {
@@ -494,6 +525,7 @@ void OpenCLSession::ReleaseSlotBuffers(ExecutionSlot& slot) {
 
         buffer.capacityBytes = 0;
         buffer.flags = 0;
+        buffer.mappedPointer = nullptr;
     }
 
     slot.buffers.clear();
@@ -554,7 +586,9 @@ int OpenCLSession::EnsureBuffer(
         return BufferCreationFailed;
     }
 
-    // Забезпечуємо наявність потрібного індексу.
+    const cl_mem_flags allocationFlags =
+        flags | CL_MEM_ALLOC_HOST_PTR;
+
     try {
         if (slot.buffers.size() <= index) {
             slot.buffers.resize(index + 1);
@@ -567,22 +601,25 @@ int OpenCLSession::EnsureBuffer(
 
     ExecutionBuffer& buffer = slot.buffers[index];
 
-    // Перевикористовуємо наявний буфер, якщо його місткості достатньо
-    // і параметри доступу не змінилися.
+    if (buffer.mappedPointer != nullptr) {
+        error = "Cannot reuse an OpenCL buffer while it is mapped.";
+        return BufferCreationFailed;
+    }
+
+    // Повторне використання наявного буфера.
     if (
         buffer.memory != nullptr &&
         buffer.capacityBytes >= requiredBytes &&
-        buffer.flags == flags
+        buffer.flags == allocationFlags
     ) {
         return Success;
     }
 
-    // За можливості збільшуємо місткість поступово.
     size_t newCapacity = requiredBytes;
 
     if (
         buffer.capacityBytes > 0 &&
-        buffer.flags == flags &&
+        buffer.flags == allocationFlags &&
         buffer.capacityBytes <= numeric_limits<size_t>::max() / 2
     ) {
         newCapacity = max(
@@ -595,7 +632,7 @@ int OpenCLSession::EnsureBuffer(
 
     cl_mem newBuffer = clCreateBuffer(
         context_,
-        flags,
+        allocationFlags,
         newCapacity,
         nullptr,
         &status
@@ -613,19 +650,18 @@ int OpenCLSession::EnsureBuffer(
         return BufferCreationFailed;
     }
 
-    // Замінюємо попередній буфер лише після успішного створення нового.
     if (buffer.memory != nullptr) {
         clReleaseMemObject(buffer.memory);
     }
 
     buffer.memory = newBuffer;
     buffer.capacityBytes = newCapacity;
-    buffer.flags = flags;
+    buffer.flags = allocationFlags;
+    buffer.mappedPointer = nullptr;
 
     return Success;
 }
 
-// Передавання даних із CPU у буфер GPU.
 int OpenCLSession::WriteBuffer(
     ExecutionSlot& slot,
     size_t index,
@@ -640,29 +676,39 @@ int OpenCLSession::WriteBuffer(
         slot.buffers[index].memory == nullptr ||
         bytes == 0 ||
         bytes > slot.buffers[index].capacityBytes ||
-        data == nullptr
+        data == nullptr ||
+        slot.buffers[index].mappedPointer != nullptr
     ) {
         error = "Invalid OpenCL buffer write request.";
         return InvalidInput;
     }
 
-    cl_int status = clEnqueueWriteBuffer(
+    ExecutionBuffer& buffer = slot.buffers[index];
+
+    // ----------------------------------------
+    // 1. Відображаємо пам'ять для запису.
+    // ----------------------------------------
+
+    cl_int status = CL_SUCCESS;
+
+    void* mapped = clEnqueueMapBuffer(
         slot.queue,
-        slot.buffers[index].memory,
+        buffer.memory,
         CL_TRUE,
+        CL_MAP_WRITE,
         0,
         bytes,
-        data,
         0,
         nullptr,
-        nullptr
+        nullptr,
+        &status
     );
 
-    if (status != CL_SUCCESS) {
+    if (status != CL_SUCCESS || mapped == nullptr) {
 
         SetOpenCLError(
             error,
-            "Failed to write OpenCL buffer at index " +
+            "Failed to map OpenCL input buffer at index " +
                 to_string(index) + ".",
             status
         );
@@ -670,37 +716,26 @@ int OpenCLSession::WriteBuffer(
         return BufferWriteFailed;
     }
 
-    return Success;
-}
+    buffer.mappedPointer = mapped;
 
-// Отримання даних із буфера GPU.
-int OpenCLSession::ReadBuffer(
-    ExecutionSlot& slot,
-    size_t index,
-    size_t bytes,
-    void* data,
-    string& error
-) {
+    // ----------------------------------------
+    // 2. Записуємо CPU-дані.
+    // ----------------------------------------
 
-    if (
-        slot.queue == nullptr ||
-        index >= slot.buffers.size() ||
-        slot.buffers[index].memory == nullptr ||
-        bytes == 0 ||
-        bytes > slot.buffers[index].capacityBytes ||
-        data == nullptr
-    ) {
-        error = "Invalid OpenCL buffer read request.";
-        return InvalidInput;
-    }
-
-    cl_int status = clEnqueueReadBuffer(
-        slot.queue,
-        slot.buffers[index].memory,
-        CL_TRUE,
-        0,
-        bytes,
+    memcpy(
+        mapped,
         data,
+        bytes
+    );
+
+    // ----------------------------------------
+    // 3. Повертаємо буфер OpenCL.
+    // ----------------------------------------
+
+    status = clEnqueueUnmapMemObject(
+        slot.queue,
+        buffer.memory,
+        mapped,
         0,
         nullptr,
         nullptr
@@ -710,13 +745,111 @@ int OpenCLSession::ReadBuffer(
 
         SetOpenCLError(
             error,
-            "Failed to read OpenCL buffer at index " +
+            "Failed to unmap OpenCL input buffer at index " +
                 to_string(index) + ".",
+            status
+        );
+
+        // mappedPointer зберігаємо:
+        // спробуємо завершити mapping під час повернення слота.
+        return BufferWriteFailed;
+    }
+
+    buffer.mappedPointer = nullptr;
+
+    return Success;
+}
+
+int OpenCLSession::ReadBuffer(
+    ExecutionSlot& slot,
+    size_t index,
+    size_t bytes,
+    void* data,
+    string& error
+) {
+    if (
+        slot.queue == nullptr ||
+        index >= slot.buffers.size() ||
+        slot.buffers[index].memory == nullptr ||
+        bytes == 0 ||
+        bytes > slot.buffers[index].capacityBytes ||
+        data == nullptr ||
+        slot.buffers[index].mappedPointer != nullptr
+    ) {
+        error = "Invalid OpenCL buffer read request.";
+        return InvalidInput;
+    }
+
+    ExecutionBuffer& buffer = slot.buffers[index];
+
+    // ----------------------------------------
+    // 1. Відображаємо пам'ять для читання.
+    // ----------------------------------------
+
+    cl_int status = CL_SUCCESS;
+
+    void* mapped = clEnqueueMapBuffer(
+        slot.queue,
+        buffer.memory,
+        CL_TRUE,
+        CL_MAP_READ,
+        0,
+        bytes,
+        0,
+        nullptr,
+        nullptr,
+        &status
+    );
+
+    if (status != CL_SUCCESS || mapped == nullptr) {
+
+        SetOpenCLError(
+            error,
+            "Failed to map OpenCL output buffer at index " +
+ to_string(index) + ".",
             status
         );
 
         return BufferReadFailed;
     }
+
+    buffer.mappedPointer = mapped;
+
+    // ----------------------------------------
+    // 2. Копіюємо результат у C++.
+    // ----------------------------------------
+
+    memcpy(
+        data,
+        mapped,
+        bytes
+    );
+
+    // ----------------------------------------
+    // 3. Повертаємо буфер OpenCL.
+    // ----------------------------------------
+
+    status = clEnqueueUnmapMemObject(
+        slot.queue,
+        buffer.memory,
+        mapped,
+        0,
+        nullptr,
+        nullptr
+    );
+
+    if (status != CL_SUCCESS) {
+
+        SetOpenCLError(
+            error,
+            "Failed to unmap OpenCL output buffer at index " + to_string(index) + ".",
+            status
+        );
+
+        return BufferReadFailed;
+    }
+
+    buffer.mappedPointer = nullptr;
 
     return Success;
 }
@@ -772,7 +905,6 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
     vector<ResultData>& results,
     string& error
 ) {
-
     error.clear();
     results.clear();
 
@@ -821,13 +953,49 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
         auto releaseSlot = [this, &pendingCommands](
             ExecutionSlot* current
         ) {
+
+            if (current == nullptr) {
+                return;
+            }
+
+            bool hasMappedBuffers = false;
+
+            // Якщо попередня операція map/unmap завершилася помилкою,
+            // намагаємося повернути відображені буфери OpenCL.
+
+            for (auto& buffer : current->buffers) {
+
+                if (
+                    buffer.memory == nullptr ||
+                    buffer.mappedPointer == nullptr
+                ) {
+                    continue;
+                }
+
+                hasMappedBuffers = true;
+
+                const cl_int status = clEnqueueUnmapMemObject(
+                    current->queue,
+                    buffer.memory,
+                    buffer.mappedPointer,
+                    0,
+                    nullptr,
+                    nullptr
+                );
+
+                if (status == CL_SUCCESS) {
+                    buffer.mappedPointer = nullptr;
+                }
+            }
+
+            // Завершуємо всі команди, зокрема незавершені unmap.
             if (
-                current != nullptr &&
-                pendingCommands &&
+                (pendingCommands || hasMappedBuffers) &&
                 current->queue != nullptr
             ) {
                 clFinish(current->queue);
             }
+
             ReleaseSlot(current);
         };
 
@@ -866,8 +1034,6 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
                 return InvalidInput;
             }
 
-            // Навіть порожній логічний масив отримує мінімальний
-            // фізичний буфер. Kernel для нього не запускатиметься.
             const size_t allocationBytes = max(bytes, size_t{1});
 
             status = EnsureBuffer(
@@ -896,7 +1062,13 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
                 if (status != Success) {
                     return static_cast<StatusCode>(status);
                 }
+
+                pendingCommands = true;
             }
+
+            // Для CL_MEM_USE_HOST_PTR дані вже знаходяться
+            // у пам'яті, переданій у clCreateBuffer().
+            // Додатковий WriteBuffer / memcpy не потрібен.
 
             RuntimeValueInfo value;
 
@@ -1393,9 +1565,6 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
             1 + task.additionalResults.size()
         );
 
-        // Чи було успішно завершене хоча б одне блокувальне читання.
-        bool completedRead = false;
-
         // ----------------------------------------
         // Допоміжне зчитування одного результату.
         // ----------------------------------------
@@ -1450,22 +1619,17 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
                     error = "Two-dimensional result must be an array.";
                     return InvalidResult;
                 }
-
                 if (
                     descriptor.rows != 0 &&
-                    descriptor.columns >
-                        numeric_limits<size_t>::max() / descriptor.rows
+                    descriptor.columns > numeric_limits<size_t>::max() / descriptor.rows
                 ) {
                     error = "Final result dimensions overflow.";
                     return InvalidResult;
                 }
-
                 if (
                     descriptor.rows * descriptor.columns != resultCount
                 ) {
-                    error =
-                        "Final result dimensions do not match its element count.";
-
+                    error = "Final result dimensions do not match its element count.";
                     return InvalidResult;
                 }
             }
@@ -1493,8 +1657,7 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
                 return InputTooLarge;
             }
 
-            const size_t resultBytes =
-                resultCount * resultElementSize;
+            const size_t resultBytes = resultCount * resultElementSize;
 
             // ----------------------------------------
             // Формуємо ResultData.
@@ -1508,11 +1671,6 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
 
             result.valueBytes.resize(resultBytes);
 
-            // ----------------------------------------
-            // Зчитуємо відповідний GPU-буфер.
-            // ----------------------------------------
-
-            // Порожній результат не потребує читання.
             if (resultBytes > 0) {
 
                 const int readStatus = ReadBuffer(
@@ -1527,14 +1685,14 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
                     return static_cast<StatusCode>(readStatus);
                 }
 
-                completedRead = true;
+                pendingCommands = true;
             }
 
             collectedResults.push_back(move(result));
 
             return Success;
         };
-
+ 
         // ========================================
         // 4.1. Основний результат.
         // ========================================
@@ -1567,9 +1725,6 @@ OpenCLSession::StatusCode OpenCLSession::ExecuteComputeTask(
         // Якщо читань не було (наприклад, усі результати порожні),
         // pendingCommands залишаємо true. Тоді releaseSlot виконає
         // clFinish перед поверненням слота до пулу.
-        if (completedRead) {
-            pendingCommands = false;
-        }
 
         // Передаємо результати Worker тільки після успішного
         // отримання всіх кінцевих результатів.
